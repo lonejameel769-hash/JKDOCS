@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en" class="h-full">
 <head>
@@ -99,7 +98,13 @@
         </div>
 
         <div class="flex items-center gap-1.5">
-          <!-- Profile Icon (Settings, Contacts, Numbering Codes, GitHub APK, Sign-Out) -->
+          <!-- Cloud Sync Status Pill -->
+          <button id="cloud-status-btn" type="button" class="px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 transition">
+            <span id="cloud-status-dot" class="w-2 h-2 rounded-full bg-amber-500"></span>
+            <span id="cloud-status-label">Local</span>
+          </button>
+
+          <!-- Profile Icon (Settings, Contacts, Numbering Codes, Cloud Sync, GitHub APK, Sign-Out) -->
           <button id="profile-btn" type="button" class="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-brand-600 dark:text-brand-100 transition" aria-label="Profile Menu">
             <svg class="w-7 h-7" fill="currentColor" viewBox="0 0 24 24">
               <path fill-rule="evenodd" d="M18.685 19.097A9.723 9.723 0 0021.75 12c0-5.385-4.365-9.75-9.75-9.75S2.25 6.615 2.25 12a9.723 9.723 0 003.065 7.097A9.716 9.716 0 0012 21.75a9.716 9.716 0 006.685-2.653zm-12.54-1.285A7.486 7.486 0 0112 15a7.486 7.486 0 015.855 2.812A8.224 8.224 0 0112 20.25a8.224 8.224 0 01-5.855-2.438zM15.75 9a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z" clip-rule="evenodd"/>
@@ -156,397 +161,246 @@
   </div>
 
   <!-- ==================== APPLICATION LOGIC ==================== -->
-  <script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, deleteDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
     (function () {
       'use strict';
 
       // ======================================================================
-      // 1. CONSTANTS, STORAGE KEYS & GITHUB ACTIONS WORKFLOW TEMPLATE
+      // 1. CLOUD SYNC CONFIG, CONSTANTS & GITHUB ACTIONS WORKFLOW TEMPLATE
       // ======================================================================
 
-      const STORAGE_KEY = 'jk_docs_webapp_state_v1';
+      /**
+       * OPTIONAL FOR GITHUB PAGES TEAM SYNC:
+       * Paste your free Firebase web config object below so EVERY user who opens
+       * your GitHub Pages link connects to the same live JK-DOCS workspace automatically.
+       * Example:
+       * const CUSTOM_FIREBASE_CONFIG = { apiKey: "...", authDomain: "...", projectId: "...", appId: "..." };
+       */
+      const CUSTOM_FIREBASE_CONFIG = null;
+
+      const MAX_CLOUD_FILE_BYTES = 450 * 1024; // 450 KB inline sync limit for Firestore documents
 
       const REASONS = [
-        'For Approval',
-        'For Review',
-        'For Information',
-        'For Action',
-        'For Construction'
-      ];
-
-      const REPLY_OPTIONS = [
-        { label: 'Approved', requiresComment: false },
-        { label: 'Approved with Comments', requiresComment: true },
-        { label: 'Revise and Resubmit', requiresComment: true },
-        { label: 'Rejected', requiresComment: true },
-        { label: 'Noted', requiresComment: false }
-      ];
-
-      const ALL_STATUSES = [
-        'Awaiting Reply',
-        'Approved',
-        'Approved with Comments',
-        'Revise and Resubmit',
-        'Rejected',
-        'Noted',
-        'Closed'
-      ];
-
-      const GITHUB_WORKFLOW_YAML = `name: Build JK-DOCS.apk
-
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
-jobs:
-  build-apk:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Scaffold JK-DOCS Android Project
-        run: |
-          mkdir -p app/src/main/java/com/jkdocs/app
-          mkdir -p app/src/main/res/values
-
-          if [ -f "MainActivity.kt" ]; then
-            cp MainActivity.kt app/src/main/java/com/jkdocs/app/MainActivity.kt
-          elif [ ! -f "app/src/main/java/com/jkdocs/app/MainActivity.kt" ]; then
-            echo "ERROR: MainActivity.kt not found in repository root!"
-            exit 1
-          fi
-
-          cat << 'EOF' > settings.gradle.kts
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "JK-DOCS"
-          include(":app")
-          EOF
-
-          cat << 'EOF' > gradle.properties
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          kotlin.code.style=official
-          android.nonTransitiveRClass=true
-          EOF
-
-          cat << 'EOF' > build.gradle.kts
-          plugins {
-              id("com.android.application") version "8.7.2" apply false
-              id("org.jetbrains.kotlin.android") version "2.0.20" apply false
-              id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
-          }
-          EOF
-
-          cat << 'EOF' > app/build.gradle.kts
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-              id("org.jetbrains.kotlin.plugin.compose")
-          }
-
-          android {
-              namespace = "com.jkdocs.app"
-              compileSdk = 35
-
-              defaultConfig {
-                  applicationId = "com.jkdocs.app"
-                  minSdk = 24
-                  targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-
-              buildTypes {
-                  release {
-                      isMinifyEnabled = false
-                  }
-              }
-
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-
-              kotlinOptions {
-                  jvmTarget = "17"
-              }
-
-              buildFeatures {
-                  compose = true
-              }
-          }
-
-          dependencies {
-              val composeBom = platform("androidx.compose:compose-bom:2024.10.00")
-              implementation(composeBom)
-              implementation("androidx.core:core-ktx:1.13.1")
-              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
-              implementation("androidx.activity:activity-compose:1.9.3")
-              implementation("androidx.compose.ui:ui")
-              implementation("androidx.compose.ui:ui-graphics")
-              implementation("androidx.compose.material3:material3")
-              implementation("androidx.compose.material:material-icons-extended")
-          }
-          EOF
-
-          cat << 'EOF' > app/src/main/res/values/strings.xml
-          <resources>
-              <string name="app_name">JK-DOCS</string>
-          </resources>
-          EOF
-
-          cat << 'EOF' > app/src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <application
-                  android:allowBackup="true"
-                  android:label="@string/app_name"
-                  android:supportsRtl="true"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF
-
-      - name: Compile JK-DOCS.apk
-        run: gradle assembleDebug --no-daemon
-
-      - name: Rename APK to JK-DOCS.apk
-        run: cp app/build/outputs/apk/debug/app-debug.apk JK-DOCS.apk
-
-      - name: Upload JK-DOCS.apk Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: JK-DOCS-APK
-          path: JK-DOCS.apk
-`;
-
-      // In-memory Blob URLs for files attached during this session
+// ... existing code ... -->
+      // In-memory Blob URLs & File objects for attachments during this session
       const sessionFiles = new Map();
+
+      // Live Cloud Sync Runtime State
+      const cloud = {
+        app: null,
+        auth: null,
+        db: null,
+        user: null,
+        appId: typeof __app_id !== 'undefined' ? __app_id : 'jk-docs-shared',
+        connected: false,
+        statusText: 'Local',
+        error: '',
+        unsubscribe: null
+      };
 
       // ======================================================================
       // 2. DATE, REVISION, NUMBERING & UTILITY HELPERS
       // ======================================================================
-
-      function todayStr() {
-        const d = new Date();
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        return `${yyyy}-${mm}-${dd}`;
-      }
-
-      function dateOffsetStr(days) {
-        const d = new Date();
-        d.setDate(d.getDate() + days);
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        return `${yyyy}-${mm}-${dd}`;
-      }
-
-      function uid() {
-        return 'id_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-      }
-
-      function escapeHtml(str) {
-        return String(str ?? '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#39;');
-      }
-
-      function isOverdue(doc) {
-        if (doc.status === 'Closed' || doc.status === 'Approved' || doc.status === 'Noted') {
-          return false;
-        }
-        if (!doc.dueDate) return false;
-        return doc.dueDate < todayStr();
-      }
-
-      function formatDocNumber(cfg, direction, seq) {
-        const dirCode = direction === 'INCOMING' ? cfg.incomingCode : cfg.outgoingCode;
-        const padded = String(seq).padStart(4, '0');
-        const sep = cfg.separator || '-';
-        return `${(cfg.projectCode || 'JK').toUpperCase()}${sep}${(dirCode || 'OUT').toUpperCase()}${sep}${padded}`;
-      }
-
-      function initialRevisionForStyle(style) {
-        if (style === 'DECIMAL') return '1.0';
-        if (style === 'ALPHA') return 'A';
-        return '00';
-      }
-
-      function nextRevision(current, style) {
-        const val = String(current || '').trim();
-        if (val.includes('.')) {
-          const major = parseInt(val.split('.')[0], 10);
-          return isNaN(major) ? '2.0' : `${major + 1}.0`;
-        }
-        if (/^\d+$/.test(val)) {
-          const next = parseInt(val, 10) + 1;
-          return (val.length >= 2 || style === 'TWO_DIGIT') ? String(next).padStart(2, '0') : String(next);
-        }
-        if (/^[A-Za-z]$/.test(val)) {
-          return String.fromCharCode(val.toUpperCase().charCodeAt(0) + 1);
-        }
-        return style === 'ALPHA' ? 'B' : style === 'DECIMAL' ? '2.0' : '01';
-      }
-
-      function statusPillClasses(status) {
-        switch (status) {
-          case 'Awaiting Reply': return 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200';
-          case 'Approved': return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200';
-          case 'Approved with Comments': return 'bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200';
-          case 'Revise and Resubmit': return 'bg-orange-100 text-orange-800 dark:bg-orange-900/50 dark:text-orange-200';
-          case 'Rejected': return 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200';
-          case 'Noted': return 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200';
-          case 'Closed': return 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200';
-          default: return 'bg-slate-100 text-slate-700';
-        }
-      }
-
-      function copyTextSafe(text, successMsg) {
-        try {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.setAttribute('readonly', '');
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          const ok = document.execCommand('copy');
-          document.body.removeChild(ta);
-          showToast(ok ? successMsg : 'Press & hold to copy the text manually.');
-        } catch (err) {
-          showToast('Could not copy automatically. Please select & copy.');
-        }
-      }
-
-      function downloadTextFile(filename, content, mimeType) {
-        try {
-          const blob = new Blob([content], { type: mimeType });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(url), 3000);
-          return true;
-        } catch (e) {
-          return false;
-        }
-      }
-
-      function csvCell(value) {
-        const clean = String(value ?? '').replace(/\r?\n/g, ' ');
-        return (clean.includes(',') || clean.includes('"'))
-          ? `"${clean.replace(/"/g, '""')}"`
-          : clean;
-      }
-
-      function exportRegisterToExcelCsv(docs) {
-        const headers = [
-          'Document Number', 'Direction', 'Title', 'Revision', 'Status', 'Reason',
-          'Sender', 'Recipient', 'Date', 'Due Date', 'Reply Date', 'Overdue',
-          'Attachment', 'Latest Comments'
-        ];
-        const rows = docs.map(d => {
-          const latestNote = d.replyComments || (d.history[0] ? d.history[0].comments : d.coverNotes);
-          return [
-            d.docNumber,
-            d.direction === 'INCOMING' ? 'Incoming' : 'Outgoing',
-            d.title,
-            'Rev ' + d.revision,
-            d.status,
-            d.reason,
-            d.sender,
-            d.recipient,
-            d.sentDate,
-            d.dueDate,
-            d.replyDate || '-',
-            isOverdue(d) ? 'YES' : 'NO',
-            d.fileName || 'None',
-            latestNote
-          ].map(csvCell).join(',');
-        });
+// ... existing code ... -->
         const csv = '\uFEFF' + headers.map(csvCell).join(',') + '\n' + rows.join('\n');
         const ok = downloadTextFile(`JK-DOCS_Register_${todayStr()}.csv`, csv, 'text/csv;charset=utf-8;');
         showToast(ok ? `Exported ${docs.length} documents for Excel!` : 'Export failed.');
       }
 
+      function readFileAsDataUrl(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('File read error'));
+          reader.readAsDataURL(file);
+        });
+      }
+
       // ======================================================================
-      // 3. SEED DATA & LOCAL STORAGE STATE
+      // 2B. OUTSIDE-APP DELIVERY (WHATSAPP, EMAIL, NATIVE ANDROID SHARE SHEET)
+      // ======================================================================
+
+      function buildTransmittalShareText(doc) {
+        const appLink = (window.location.href && window.location.href.startsWith('http'))
+          ? window.location.href.split('#')[0]
+          : '';
+        const lines = [
+          `JK-DOCS TRANSMITTAL (${doc.docNumber})`,
+          `Title: ${doc.title}`,
+          `Revision: Rev ${doc.revision}`,
+          `Reason: ${doc.reason}`,
+          `Status: ${doc.status}`,
+          `From: ${doc.sender}${doc.senderEmail ? ' (' + doc.senderEmail + ')' : ''}`,
+          `To: ${doc.recipient}${doc.recipientEmail ? ' (' + doc.recipientEmail + ')' : ''}`,
+          `Date: ${doc.sentDate} | Due: ${doc.dueDate}`
+        ];
+        if (doc.fileName) lines.push(`Attachment: ${doc.fileName}`);
+        if (doc.coverNotes) lines.push(`Notes: ${doc.coverNotes}`);
+        if (doc.replyComments) lines.push(`Latest Reply: ${doc.replyComments}`);
+        if (appLink) lines.push(`Open JK-DOCS: ${appLink}`);
+        return lines.join('\n');
+      }
+
+      function shareViaWhatsApp(doc) {
+        const text = buildTransmittalShareText(doc);
+        const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
+        window.open(url, '_blank', 'noopener');
+      }
+
+      function shareViaEmail(doc) {
+        const recipientEmail = doc.recipientEmail || '';
+        const subject = `[JK-DOCS] ${doc.docNumber} (Rev ${doc.revision}) - ${doc.title}`;
+        const body = buildTransmittalShareText(doc);
+        const mailto = `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        window.location.href = mailto;
+      }
+
+      async function shareViaNativeSheet(doc) {
+        const text = buildTransmittalShareText(doc);
+        const title = `${doc.docNumber} - ${doc.title}`;
+        const live = sessionFiles.get(doc.id);
+
+        if (navigator.share) {
+          try {
+            if (live && live.file && navigator.canShare && navigator.canShare({ files: [live.file] })) {
+              await navigator.share({ title, text, files: [live.file] });
+              showToast('Shared document & file!');
+              return;
+            }
+            await navigator.share({ title, text });
+            showToast('Shared transmittal!');
+            return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+          }
+        }
+        copyTextSafe(text, 'Transmittal copied! Paste into WhatsApp or Email.');
+      }
+
+      // ======================================================================
+      // 2C. IN-APP CLOUD SYNC ENGINE (FIRESTORE REAL-TIME MULTI-USER)
+      // ======================================================================
+
+      function getTransmittalsCollection() {
+        return collection(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_transmittals');
+      }
+
+      function getTransmittalDocRef(docId) {
+        return doc(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_transmittals', docId);
+      }
+
+      async function initCloudSync(configObj) {
+        if (!configObj || !configObj.apiKey || !configObj.projectId) return false;
+        try {
+          if (cloud.unsubscribe) {
+            cloud.unsubscribe();
+            cloud.unsubscribe = null;
+          }
+          cloud.statusText = 'Connecting...';
+          cloud.error = '';
+          updateCloudStatusBadge();
+
+          cloud.app = initializeApp(configObj, 'jk-docs-' + Date.now());
+          cloud.auth = getAuth(cloud.app);
+          cloud.db = getFirestore(cloud.app);
+
+          // RULE 3: Authenticate FIRST before any Firestore query
+          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            const cred = await signInWithCustomToken(cloud.auth, __initial_auth_token);
+            cloud.user = cred.user;
+          } else {
+            const cred = await signInAnonymously(cloud.auth);
+            cloud.user = cred.user;
+          }
+
+          if (!cloud.user) return false;
+
+          cloud.connected = true;
+          cloud.statusText = 'Cloud Live';
+          updateCloudStatusBadge();
+
+          // RULE 1 & 2: Simple collection listener, sort/filter in JS memory, with error callback
+          cloud.unsubscribe = onSnapshot(
+            getTransmittalsCollection(),
+            (snapshot) => {
+              const cloudDocs = [];
+              snapshot.forEach((snap) => {
+                const data = snap.data();
+                if (data) cloudDocs.push({ ...data, id: snap.id });
+              });
+              cloudDocs.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+
+              const localSamples = appData.documents.filter(d => d.isSample);
+              appData.documents = cloudDocs.length > 0 ? cloudDocs : localSamples;
+              render();
+            },
+            (err) => {
+              cloud.connected = false;
+              cloud.statusText = 'Sync Error';
+              cloud.error = err?.message || 'Permission or network error.';
+              updateCloudStatusBadge();
+              render();
+            }
+          );
+
+          return true;
+        } catch (err) {
+          cloud.connected = false;
+          cloud.statusText = 'Local';
+          cloud.error = err?.message || 'Could not connect to Cloud Sync.';
+          updateCloudStatusBadge();
+          return false;
+        }
+      }
+
+      async function syncDocToCloud(docObj) {
+        if (!cloud.connected || !cloud.user || !cloud.db) return;
+        try {
+          const payload = {
+            ...docObj,
+            isSample: false,
+            updatedAt: Date.now(),
+            createdAt: docObj.createdAt || Date.now()
+          };
+          await setDoc(getTransmittalDocRef(docObj.id), payload);
+        } catch (err) {
+          showToast('Saved locally. Cloud sync error: ' + (err?.message || 'Check connection'));
+        }
+      }
+
+      async function deleteDocFromCloud(docId) {
+        if (!cloud.connected || !cloud.user || !cloud.db) return;
+        try {
+          await deleteDoc(getTransmittalDocRef(docId));
+        } catch (err) {
+          // Safely ignore if doc was local-only
+        }
+      }
+
+      function updateCloudStatusBadge() {
+        const dot = document.getElementById('cloud-status-dot');
+        const label = document.getElementById('cloud-status-label');
+        if (!dot || !label) return;
+        label.textContent = cloud.statusText;
+        dot.className = 'w-2 h-2 rounded-full ' + (
+          cloud.connected ? 'bg-emerald-500' : (cloud.statusText === 'Sync Error' ? 'bg-red-500' : 'bg-amber-500')
+        );
+      }
+
+      // ======================================================================
+      // 3. SEED DATA & IN-MEMORY / CLOUD STATE
       // ======================================================================
 
       function defaultState() {
-        return {
-          settings: {
-            userName: 'J. Khalid',
-            userEmail: 'jkhalid@jk-docs.com',
-            userRole: 'Document Controller',
-            defaultDueDays: 7,
-            themeMode: 'SYSTEM',
-            isSignedIn: true
-          },
-          numbering: {
-            projectCode: 'JK',
-            incomingCode: 'IN',
-            outgoingCode: 'OUT',
-            separator: '-',
-            revisionStyle: 'TWO_DIGIT',
-            nextIncomingSeq: 4,
-            nextOutgoingSeq: 5
-          },
-          contacts: [
-            { id: 'c1', name: 'Eng. Tariq Al-Harbi', organization: 'Apex Engineering Consultants', role: 'Lead Structural Engineer', email: 'tariq.harbi@apex-eng.com' },
-            { id: 'c2', name: 'Sarah Jenkins', organization: 'BuildCorp PMC', role: 'QA/QC Manager', email: 's.jenkins@buildcorp.com' },
-            { id: 'c3', name: 'Eng. Rami Mansour', organization: 'Gulf MEP Contractors', role: 'MEP Project Manager', email: 'r.mansour@gulfmep.com' },
-            { id: 'c4', name: 'Lina Patel', organization: 'Client Technical Office', role: 'Project Director', email: 'l.patel@clientoffice.com' }
-          ],
+// ... existing code ... -->
           documents: [
             {
               id: 'doc_in_1',
+              isSample: true,
               docNumber: 'JK-IN-0001',
               title: 'Structural Foundation Shop Drawings — Zone B',
               direction: 'INCOMING',
@@ -554,20 +408,14 @@ jobs:
               revision: '01',
               status: 'Awaiting Reply',
               sender: 'Eng. Tariq Al-Harbi',
+              senderEmail: 'tariq.harbi@apex-eng.com',
               recipient: 'J. Khalid',
+              recipientEmail: 'jkhalid@jk-docs.com',
               sentDate: dateOffsetStr(-2),
-              dueDate: dateOffsetStr(5),
-              replyDate: '',
-              replyComments: '',
-              coverNotes: 'Updated rebar spacing as discussed during Monday coordination meeting.',
-              fileName: 'Foundation_ZoneB_Rev01.pdf',
-              history: [
-                { revision: '01', date: dateOffsetStr(-2), actor: 'Eng. Tariq Al-Harbi', action: 'Received (For Approval)', comments: 'Submitted Rev 01 structural shop drawings for review and approval.' },
-                { revision: '00', date: dateOffsetStr(-12), actor: 'J. Khalid', action: 'Replied: Revise and Resubmit', comments: 'Adjust footing depth details on Grid C4.' }
-              ]
-            },
+// ... existing code ... -->
             {
               id: 'doc_in_2',
+              isSample: true,
               docNumber: 'JK-IN-0002',
               title: 'MEP Chilled Water Piping Method Statement',
               direction: 'INCOMING',
@@ -575,19 +423,14 @@ jobs:
               revision: '00',
               status: 'Awaiting Reply',
               sender: 'Eng. Rami Mansour',
+              senderEmail: 'r.mansour@gulfmep.com',
               recipient: 'J. Khalid',
+              recipientEmail: 'jkhalid@jk-docs.com',
               sentDate: dateOffsetStr(-10),
-              dueDate: dateOffsetStr(-2),
-              replyDate: '',
-              replyComments: '',
-              coverNotes: 'Please review pressure testing procedures and valve submittal sheet.',
-              fileName: 'MEP_ChilledWater_MS_Rev00.pdf',
-              history: [
-                { revision: '00', date: dateOffsetStr(-10), actor: 'Eng. Rami Mansour', action: 'Received (For Review)', comments: 'Initial submittal for site installation approval.' }
-              ]
-            },
+// ... existing code ... -->
             {
               id: 'doc_in_3',
+              isSample: true,
               docNumber: 'JK-IN-0003',
               title: 'Site HSE Emergency Evacuation Plan',
               direction: 'INCOMING',
@@ -595,20 +438,14 @@ jobs:
               revision: '02',
               status: 'Approved with Comments',
               sender: 'Sarah Jenkins',
+              senderEmail: 's.jenkins@buildcorp.com',
               recipient: 'J. Khalid',
+              recipientEmail: 'jkhalid@jk-docs.com',
               sentDate: dateOffsetStr(-8),
-              dueDate: dateOffsetStr(-1),
-              replyDate: dateOffsetStr(-3),
-              replyComments: 'Approved. Ensure muster point signage is posted at Gate 3 before mobilization.',
-              coverNotes: 'Updated assembly points and fire warden contact list.',
-              fileName: 'HSE_EvacuationPlan_Rev02.pdf',
-              history: [
-                { revision: '02', date: dateOffsetStr(-3), actor: 'J. Khalid', action: 'Replied: Approved with Comments', comments: 'Approved. Ensure muster point signage is posted at Gate 3 before mobilization.' },
-                { revision: '02', date: dateOffsetStr(-8), actor: 'Sarah Jenkins', action: 'Received (For Approval)', comments: 'Updated evacuation assembly map.' }
-              ]
-            },
+// ... existing code ... -->
             {
               id: 'doc_out_1',
+              isSample: true,
               docNumber: 'JK-OUT-0001',
               title: 'Monthly Progress Report — December 2026',
               direction: 'OUTGOING',
@@ -616,19 +453,14 @@ jobs:
               revision: '00',
               status: 'Awaiting Reply',
               sender: 'J. Khalid',
+              senderEmail: 'jkhalid@jk-docs.com',
               recipient: 'Lina Patel',
+              recipientEmail: 'l.patel@clientoffice.com',
               sentDate: dateOffsetStr(-1),
-              dueDate: dateOffsetStr(6),
-              replyDate: '',
-              replyComments: '',
-              coverNotes: 'Includes updated S-curve, procurement log, and site safety KPIs.',
-              fileName: 'MPR_Dec2026_Rev00.pdf',
-              history: [
-                { revision: '00', date: dateOffsetStr(-1), actor: 'J. Khalid', action: 'Sent (For Information)', comments: 'Issued monthly progress report to Client Technical Office.' }
-              ]
-            },
+// ... existing code ... -->
             {
               id: 'doc_out_2',
+              isSample: true,
               docNumber: 'JK-OUT-0002',
               title: 'Architectural Facade Cladding Material Submittal',
               direction: 'OUTGOING',
@@ -636,20 +468,14 @@ jobs:
               revision: '00',
               status: 'Revise and Resubmit',
               sender: 'J. Khalid',
+              senderEmail: 'jkhalid@jk-docs.com',
               recipient: 'Lina Patel',
+              recipientEmail: 'l.patel@clientoffice.com',
               sentDate: dateOffsetStr(-11),
-              dueDate: dateOffsetStr(-3),
-              replyDate: dateOffsetStr(-4),
-              replyComments: 'Fire-rating test certificate is missing for aluminum composite panels. Please attach UL/FM certificate and resubmit.',
-              coverNotes: 'Submitted facade sample board specs and technical datasheet.',
-              fileName: 'Facade_Cladding_Submittal_Rev00.pdf',
-              history: [
-                { revision: '00', date: dateOffsetStr(-4), actor: 'Lina Patel', action: 'Reply Received: Revise and Resubmit', comments: 'Fire-rating test certificate is missing for aluminum composite panels. Please attach UL/FM certificate and resubmit.' },
-                { revision: '00', date: dateOffsetStr(-11), actor: 'J. Khalid', action: 'Sent (For Approval)', comments: 'Submitted facade sample board specs and technical datasheet.' }
-              ]
-            },
+// ... existing code ... -->
             {
               id: 'doc_out_3',
+              isSample: true,
               docNumber: 'JK-OUT-0003',
               title: 'Concrete Mix Design Grade C40 Submittal',
               direction: 'OUTGOING',
@@ -657,20 +483,14 @@ jobs:
               revision: '01',
               status: 'Approved',
               sender: 'J. Khalid',
+              senderEmail: 'jkhalid@jk-docs.com',
               recipient: 'Sarah Jenkins',
+              recipientEmail: 's.jenkins@buildcorp.com',
               sentDate: dateOffsetStr(-14),
-              dueDate: dateOffsetStr(-7),
-              replyDate: dateOffsetStr(-8),
-              replyComments: '28-day cube test results verified and compliant with project specifications. Approved.',
-              coverNotes: 'Attached third-party lab 28-day strength certificates.',
-              fileName: 'Concrete_C40_MixDesign_Rev01.pdf',
-              history: [
-                { revision: '01', date: dateOffsetStr(-8), actor: 'Sarah Jenkins', action: 'Reply Received: Approved', comments: '28-day cube test results verified and compliant with project specifications. Approved.' },
-                { revision: '01', date: dateOffsetStr(-14), actor: 'J. Khalid', action: 'Resubmitted (Rev 01)', comments: 'Attached third-party lab 28-day strength certificates.' }
-              ]
-            },
+// ... existing code ... -->
             {
               id: 'doc_out_4',
+              isSample: true,
               docNumber: 'JK-OUT-0004',
               title: 'Site Mobilization Gate Pass Request List',
               direction: 'OUTGOING',
@@ -678,121 +498,69 @@ jobs:
               revision: '00',
               status: 'Closed',
               sender: 'J. Khalid',
+              senderEmail: 'jkhalid@jk-docs.com',
               recipient: 'Lina Patel',
+              recipientEmail: 'l.patel@clientoffice.com',
               sentDate: dateOffsetStr(-20),
-              dueDate: dateOffsetStr(-15),
-              replyDate: dateOffsetStr(-16),
-              replyComments: 'Noted and security passes issued for all 24 personnel.',
-              coverNotes: 'Submitted initial mobilization personnel roster.',
-              fileName: 'GatePass_List_Rev00.xlsx',
-              history: [
-                { revision: '00', date: dateOffsetStr(-15), actor: 'J. Khalid', action: 'Closed Document', comments: 'All gate passes received and verified.' },
-                { revision: '00', date: dateOffsetStr(-16), actor: 'Lina Patel', action: 'Reply Received: Noted', comments: 'Noted and security passes issued for all 24 personnel.' },
-                { revision: '00', date: dateOffsetStr(-20), actor: 'J. Khalid', action: 'Sent (For Action)', comments: 'Submitted initial mobilization personnel roster.' }
-              ]
-            }
-          ]
-        };
-      }
-
+// ... existing code ... -->
       function loadState() {
-        try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (!raw) return defaultState();
-          const parsed = JSON.parse(raw);
-          if (!parsed || !Array.isArray(parsed.documents)) return defaultState();
-          return parsed;
-        } catch (e) {
-          return defaultState();
-        }
+        return defaultState();
       }
 
       function saveState() {
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
-        } catch (e) {
-          // Ignore storage quota errors cleanly
-        }
+        // State is maintained in memory and synchronized via Firestore Cloud Sync
       }
 
       let appData = loadState();
-
-      // Ephemeral UI navigation & filter state
-      const ui = {
-        activeTab: 'HOME',
-        selectedDocId: null,
-        profileView: null,
-        incomingFilter: 'ALL',
-        outgoingFilter: 'ALL',
-        registerSearch: '',
-        registerDir: 'ALL',
-        registerStatus: 'ALL',
-        registerOverdueOnly: false
-      };
-
+// ... existing code ... -->
       // ======================================================================
-      // 4. THEME & TOAST UTILITIES
+      // 6. COMPUTED DOCUMENT LISTS (MULTI-USER IN-APP ROUTING)
       // ======================================================================
 
-      function applyTheme() {
-        const mode = appData.settings.themeMode || 'SYSTEM';
-        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const isDark = mode === 'DARK' || (mode === 'SYSTEM' && prefersDark);
-        document.documentElement.classList.toggle('dark', isDark);
+      function norm(val) {
+        return String(val || '').trim().toLowerCase();
       }
 
-      let toastTimer = null;
-      function showToast(msg) {
-        const box = document.getElementById('toast-box');
-        const label = document.getElementById('toast-message');
-        label.textContent = msg;
-        box.classList.remove('opacity-0', 'translate-y-3');
-        box.classList.add('opacity-100', 'translate-y-0');
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => {
-          box.classList.add('opacity-0', 'translate-y-3');
-          box.classList.remove('opacity-100', 'translate-y-0');
-        }, 2800);
+      function isIncomingForMe(doc) {
+        if (doc.isSample) return doc.direction === 'INCOMING';
+        const myEmail = norm(appData.settings.userEmail);
+        const myName = norm(appData.settings.userName);
+        if (doc.recipientEmail && myEmail) return norm(doc.recipientEmail) === myEmail;
+        return myName && norm(doc.recipient) === myName;
       }
 
-      // ======================================================================
-      // 5. MODAL ENGINE
-      // ======================================================================
-
-      function openModal(htmlContent) {
-        const root = document.getElementById('modal-root');
-        const panel = document.getElementById('modal-panel');
-        panel.innerHTML = htmlContent;
-        root.classList.remove('hidden');
+      function isOutgoingForMe(doc) {
+        if (doc.isSample) return doc.direction === 'OUTGOING';
+        const myEmail = norm(appData.settings.userEmail);
+        const myName = norm(appData.settings.userName);
+        if (doc.senderEmail && myEmail) return norm(doc.senderEmail) === myEmail;
+        return myName && norm(doc.sender) === myName;
       }
 
-      function closeModal() {
-        document.getElementById('modal-root').classList.add('hidden');
-        document.getElementById('modal-panel').innerHTML = '';
+      function effectiveDirection(doc) {
+        if (doc.isSample) return doc.direction;
+        const inc = isIncomingForMe(doc);
+        const out = isOutgoingForMe(doc);
+        if (inc && !out) return 'INCOMING';
+        if (out && !inc) return 'OUTGOING';
+        if (inc && out) return ui.activeTab === 'INCOMING' ? 'INCOMING' : 'OUTGOING';
+        return doc.direction || 'OUTGOING';
       }
-
-      document.getElementById('modal-root').addEventListener('click', (e) => {
-        if (e.target.id === 'modal-root') closeModal();
-      });
-
-      // ======================================================================
-      // 6. COMPUTED DOCUMENT LISTS
-      // ======================================================================
 
       function getActionRequiredDocs() {
-        return appData.documents.filter(d => d.direction === 'INCOMING' && d.status === 'Awaiting Reply');
+        return appData.documents.filter(d => isIncomingForMe(d) && d.status === 'Awaiting Reply');
       }
 
       function getAwaitingReplyDocs() {
-        return appData.documents.filter(d => d.direction === 'OUTGOING' && d.status === 'Awaiting Reply');
+        return appData.documents.filter(d => isOutgoingForMe(d) && d.status === 'Awaiting Reply');
       }
 
       function getOverdueDocs() {
-        return appData.documents.filter(d => isOverdue(d));
+        return appData.documents.filter(d => (isIncomingForMe(d) || isOutgoingForMe(d)) && isOverdue(d));
       }
 
       function getFilteredIncoming() {
-        return appData.documents.filter(d => d.direction === 'INCOMING').filter(d => {
+        return appData.documents.filter(d => isIncomingForMe(d)).filter(d => {
           if (ui.incomingFilter === 'ACTION_REQUIRED') return d.status === 'Awaiting Reply';
           if (ui.incomingFilter === 'REPLIED') return d.status !== 'Awaiting Reply';
           if (ui.incomingFilter === 'OVERDUE') return isOverdue(d);
@@ -801,7 +569,7 @@ jobs:
       }
 
       function getFilteredOutgoing() {
-        return appData.documents.filter(d => d.direction === 'OUTGOING').filter(d => {
+        return appData.documents.filter(d => isOutgoingForMe(d)).filter(d => {
           if (ui.outgoingFilter === 'AWAITING_REPLY') return d.status === 'Awaiting Reply';
           if (ui.outgoingFilter === 'REPLIED') return d.status !== 'Awaiting Reply' && d.status !== 'Closed';
           if (ui.outgoingFilter === 'CLOSED') return d.status === 'Closed';
@@ -812,7 +580,8 @@ jobs:
       function getFilteredRegister() {
         const q = ui.registerSearch.trim().toLowerCase();
         return appData.documents.filter(d => {
-          if (ui.registerDir !== 'ALL' && d.direction !== ui.registerDir) return false;
+          const dir = effectiveDirection(d);
+          if (ui.registerDir !== 'ALL' && dir !== ui.registerDir) return false;
           if (ui.registerStatus !== 'ALL' && d.status !== ui.registerStatus) return false;
           if (ui.registerOverdueOnly && !isOverdue(d)) return false;
           if (!q) return true;
@@ -833,10 +602,11 @@ jobs:
 
       function renderDocCard(doc, showDir) {
         const overdue = isOverdue(doc);
-        const dirBadge = doc.direction === 'INCOMING'
+        const dir = effectiveDirection(doc);
+        const dirBadge = dir === 'INCOMING'
           ? '<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200">IN</span>'
           : '<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-900/50 dark:text-violet-200">OUT</span>';
-        const party = doc.direction === 'INCOMING' ? `From: ${doc.sender}` : `To: ${doc.recipient}`;
+        const party = dir === 'INCOMING' ? `From: ${doc.sender}` : `To: ${doc.recipient}`;
 
         return `
           <div data-open-doc="${escapeHtml(doc.id)}" class="cursor-pointer bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200/80 dark:border-slate-700/80 hover:border-brand-500 active:scale-[0.99] transition space-y-2.5">
@@ -1093,7 +863,9 @@ jobs:
 
       function renderDocumentDetailScreen(doc) {
         const overdue = isOverdue(doc);
+        const dir = effectiveDirection(doc);
         const nextRev = nextRevision(doc.revision, appData.numbering.revisionStyle);
+        const hasCloudFile = Boolean(doc.fileDataUrl);
 
         return `
           ${overdue ? `
@@ -1107,7 +879,7 @@ jobs:
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-3">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-1.5">
-                <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${doc.direction === 'INCOMING' ? 'bg-sky-100 text-sky-800' : 'bg-violet-100 text-violet-800'}">${doc.direction === 'INCOMING' ? 'INCOMING' : 'OUTGOING'}</span>
+                <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${dir === 'INCOMING' ? 'bg-sky-100 text-sky-800' : 'bg-violet-100 text-violet-800'}">${dir === 'INCOMING' ? 'INCOMING' : 'OUTGOING'}</span>
                 <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-700">Rev ${escapeHtml(doc.revision)}</span>
               </div>
               <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${statusPillClasses(doc.status)}">${escapeHtml(doc.status)}</span>
@@ -1119,11 +891,30 @@ jobs:
             <div class="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-1.5 text-xs">
               <div class="flex justify-between"><span class="text-slate-500">Document No</span><span class="font-bold">${escapeHtml(doc.docNumber)}</span></div>
               <div class="flex justify-between"><span class="text-slate-500">Reason</span><span class="font-semibold">${escapeHtml(doc.reason)}</span></div>
-              <div class="flex justify-between"><span class="text-slate-500">Sender</span><span class="font-semibold">${escapeHtml(doc.sender)}</span></div>
-              <div class="flex justify-between"><span class="text-slate-500">Recipient</span><span class="font-semibold">${escapeHtml(doc.recipient)}</span></div>
-              <div class="flex justify-between"><span class="text-slate-500">${doc.direction === 'INCOMING' ? 'Received Date' : 'Sent Date'}</span><span class="font-semibold">${escapeHtml(doc.sentDate)}</span></div>
+              <div class="flex justify-between"><span class="text-slate-500">Sender</span><span class="font-semibold text-right">${escapeHtml(doc.sender)}${doc.senderEmail ? `<br/><span class="text-[10px] text-slate-400 font-normal">${escapeHtml(doc.senderEmail)}</span>` : ''}</span></div>
+              <div class="flex justify-between"><span class="text-slate-500">Recipient</span><span class="font-semibold text-right">${escapeHtml(doc.recipient)}${doc.recipientEmail ? `<br/><span class="text-[10px] text-slate-400 font-normal">${escapeHtml(doc.recipientEmail)}</span>` : ''}</span></div>
+              <div class="flex justify-between"><span class="text-slate-500">${dir === 'INCOMING' ? 'Received Date' : 'Sent Date'}</span><span class="font-semibold">${escapeHtml(doc.sentDate)}</span></div>
               <div class="flex justify-between"><span class="text-slate-500">Due Date</span><span class="font-semibold ${overdue ? 'text-red-600' : ''}">${escapeHtml(doc.dueDate)}</span></div>
               ${doc.replyDate ? `<div class="flex justify-between"><span class="text-slate-500">Reply Date</span><span class="font-semibold">${escapeHtml(doc.replyDate)}</span></div>` : ''}
+            </div>
+          </div>
+
+          <!-- Outside-App Delivery Bar (WhatsApp, Email, Android Share Sheet, Copy) -->
+          <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Deliver Outside App</div>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="detail-share-wa" type="button" class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+                WhatsApp
+              </button>
+              <button id="detail-share-email" type="button" class="py-2.5 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm">
+                Email Recipient
+              </button>
+              <button id="detail-share-native" type="button" class="py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold">
+                Share File / App
+              </button>
+              <button id="detail-share-copy" type="button" class="py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">
+                Copy Summary
+              </button>
             </div>
           </div>
 
@@ -1133,7 +924,7 @@ jobs:
             <div class="rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-xs font-bold truncate">${escapeHtml(doc.fileName || 'No file attached')}</div>
-                <div class="text-[11px] text-slate-500">${sessionFiles.has(doc.id) ? 'Uploaded file ready to open' : (doc.fileName ? 'Tap Open to preview transmittal sheet' : 'Attach a file from your device')}</div>
+                <div class="text-[11px] text-slate-500">${(sessionFiles.has(doc.id) || hasCloudFile) ? 'File ready to open &amp; download' : (doc.fileName ? 'Tap Open to preview transmittal sheet' : 'Attach a file from your device')}</div>
               </div>
               ${doc.fileName ? `<button id="detail-open-file" type="button" class="px-3 py-1.5 rounded-xl bg-brand-600 text-white text-xs font-bold shrink-0">Open File</button>` : ''}
             </div>
@@ -1158,10 +949,10 @@ jobs:
           <!-- Workflow Action Buttons -->
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
             <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              ${doc.direction === 'INCOMING' ? 'Incoming Reply Actions' : 'Outgoing Document Actions'}
+              ${dir === 'INCOMING' ? 'Incoming Reply Actions' : 'Outgoing Document Actions'}
             </div>
 
-            ${doc.direction === 'INCOMING' ? `
+            ${dir === 'INCOMING' ? `
               <button id="detail-reply-btn" type="button" class="w-full py-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm shadow-sm">
                 ${doc.status === 'Awaiting Reply' ? 'Reply to Document' : 'Update Reply'}
               </button>
@@ -1212,45 +1003,9 @@ jobs:
         if (ui.profileView === 'SETTINGS') return renderSettingsSubscreen();
         if (ui.profileView === 'CONTACTS') return renderContactsSubscreen();
         if (ui.profileView === 'NUMBERING') return renderNumberingSubscreen();
+        if (ui.profileView === 'CLOUD_SYNC') return renderCloudSyncSubscreen();
         if (ui.profileView === 'GITHUB_APK') return renderGithubApkSubscreen();
-
-        const initials = (appData.settings.userName || 'JK')
-          .split(' ')
-          .filter(Boolean)
-          .map(w => w[0].toUpperCase())
-          .slice(0, 2)
-          .join('');
-        const nextOutPreview = formatDocNumber(appData.numbering, 'OUTGOING', appData.numbering.nextOutgoingSeq);
-
-        return `
-          <!-- User Card -->
-          <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 flex items-center gap-3.5">
-            <div class="w-14 h-14 rounded-full bg-brand-600 text-white flex items-center justify-center text-lg font-extrabold shrink-0">${escapeHtml(initials)}</div>
-            <div class="min-w-0">
-              <div class="text-base font-extrabold truncate">${escapeHtml(appData.settings.userName)}</div>
-              <div class="text-xs font-semibold text-brand-600 dark:text-brand-100">${escapeHtml(appData.settings.userRole)}</div>
-              <div class="text-xs text-slate-500 dark:text-slate-400 truncate">${escapeHtml(appData.settings.userEmail)}</div>
-            </div>
-          </div>
-
-          <!-- Profile Options List -->
-          <div class="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700 overflow-hidden">
-            <button data-profile-nav="SETTINGS" type="button" class="w-full p-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition">
-              <div>
-                <div class="text-sm font-bold">Settings</div>
-                <div class="text-xs text-slate-500">Profile details, clear demo data, light/dark theme</div>
-              </div>
-              <span class="text-slate-400 font-bold">&rsaquo;</span>
-            </button>
-
-            <button data-profile-nav="CONTACTS" type="button" class="w-full p-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition">
-              <div>
-                <div class="text-sm font-bold">Contacts</div>
-                <div class="text-xs text-slate-500">${appData.contacts.length} saved recipients &amp; senders</div>
-              </div>
-              <span class="text-slate-400 font-bold">&rsaquo;</span>
-            </button>
-
+// ... existing code ... -->
             <button data-profile-nav="NUMBERING" type="button" class="w-full p-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition">
               <div>
                 <div class="text-sm font-bold">Numbering Codes</div>
@@ -1259,22 +1014,57 @@ jobs:
               <span class="text-slate-400 font-bold">&rsaquo;</span>
             </button>
 
-            <button data-profile-nav="GITHUB_APK" type="button" class="w-full p-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition">
+            <button data-profile-nav="CLOUD_SYNC" type="button" class="w-full p-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition">
               <div>
-                <div class="text-sm font-bold text-emerald-700 dark:text-emerald-400">GitHub APK Builder (Phone-Only)</div>
-                <div class="text-xs text-slate-500">Compile JK-DOCS.apk on GitHub from your Samsung A54</div>
+                <div class="text-sm font-bold text-brand-600 dark:text-brand-100">In-App Cloud Sync (Multi-User)</div>
+                <div class="text-xs text-slate-500">${cloud.connected ? 'Connected live — recipients receive docs in-app' : 'Connect free Firebase so team phones sync live'}</div>
               </div>
-              <span class="text-emerald-600 font-bold">&rsaquo;</span>
+              <span class="text-brand-600 font-bold">&rsaquo;</span>
+            </button>
+
+            <button data-profile-nav="GITHUB_APK" type="button" class="w-full p-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition">
+          <p class="text-center text-[11px] text-slate-400 pt-2">JK-DOCS Mobile Web App &bull; v1.2</p>
+        `;
+      }
+
+      function renderCloudSyncSubscreen() {
+        return `
+          <div class="rounded-2xl p-4 border ${cloud.connected ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800' : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800'} space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-extrabold ${cloud.connected ? 'text-emerald-900 dark:text-emerald-200' : 'text-amber-900 dark:text-amber-200'}">
+                ${cloud.connected ? 'Cloud Sync Active (Live)' : 'Local Mode (Not Synced Across Phones)'}
+              </span>
+              <span class="w-2.5 h-2.5 rounded-full ${cloud.connected ? 'bg-emerald-500' : 'bg-amber-500'}"></span>
+            </div>
+            <p class="text-xs ${cloud.connected ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}">
+              ${cloud.connected
+                ? `Signed in as <strong>${escapeHtml(appData.settings.userEmail)}</strong>. Any document sent to a recipient's email appears instantly in their Incoming tab!`
+                : 'Connect a free cloud workspace below so documents sent from your phone appear instantly in the recipient’s Incoming tab.'}
+            </p>
+            ${cloud.user ? `<div class="text-[10px] font-mono text-slate-600 dark:text-slate-300 break-all pt-1">Session User ID: ${escapeHtml(cloud.user.uid)}</div>` : ''}
+            ${cloud.error ? `<div class="text-xs font-semibold text-red-600 pt-1">${escapeHtml(cloud.error)}</div>` : ''}
+          </div>
+
+          <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-3">
+            <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Connect Workspace Now</div>
+            <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Paste your Firebase Web App JSON config (from <strong>console.firebase.google.com</strong> &rarr; Project Settings &rarr; Web App) to enable real-time in-app sending &amp; receiving:
+            </p>
+            <textarea id="cloud-config-input" rows="5" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}' class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 p-3 text-xs font-mono"></textarea>
+            <button id="cloud-connect-btn" type="button" class="w-full py-3 rounded-xl bg-brand-600 text-white font-bold text-xs shadow-sm">
+              Connect In-App Cloud Sync
             </button>
           </div>
 
-          <!-- Sign Out Button -->
-          <button id="profile-signout-btn" type="button" class="w-full p-4 rounded-2xl border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/40 text-red-600 dark:text-red-400 font-bold text-sm text-left flex items-center justify-between">
-            <span>Sign Out</span>
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h6a2 2 0 012 2v1"/></svg>
-          </button>
-
-          <p class="text-center text-[11px] text-slate-400 pt-2">JK-DOCS Mobile Web App &bull; v1.1</p>
+          <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+            <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Permanent Setup for All Users on GitHub</div>
+            <ol class="list-decimal list-inside space-y-1.5 leading-relaxed">
+              <li>Create a free project at <strong>console.firebase.google.com</strong>.</li>
+              <li>Enable <strong>Authentication &rarr; Anonymous</strong> and <strong>Firestore Database</strong> (Test mode).</li>
+              <li>Copy your Web App <code class="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-700 font-bold">firebaseConfig</code> object and paste it into <code class="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-700 font-bold">CUSTOM_FIREBASE_CONFIG</code> near the top of your GitHub <code class="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-700 font-bold">index.html</code>.</li>
+              <li>Every team member signs in with their email &mdash; documents sent to their email land straight in their <strong>Incoming</strong> tab!</li>
+            </ol>
+          </div>
         `;
       }
 
@@ -1443,7 +1233,7 @@ jobs:
       function showNewDocumentModal() {
         const suggestedNum = formatDocNumber(appData.numbering, 'OUTGOING', appData.numbering.nextOutgoingSeq);
         const defaultDue = dateOffsetStr(appData.settings.defaultDueDays || 7);
-        const contactOpts = appData.contacts.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${escapeHtml(c.organization)})</option>`).join('');
+        const contactOpts = appData.contacts.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.organization)})</option>`).join('');
 
         let pendingFileObj = null;
 
@@ -1488,9 +1278,15 @@ jobs:
               </div>
             ` : ''}
 
-            <div>
-              <label class="block text-xs font-semibold mb-1">Recipient *</label>
-              <input id="nd-recipient" type="text" required value="${escapeHtml(appData.contacts[0]?.name || '')}" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-xs font-semibold mb-1">Recipient Name *</label>
+                <input id="nd-recipient" type="text" required value="${escapeHtml(appData.contacts[0]?.name || '')}" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold mb-1">Recipient Email (In-App &amp; Email)</label>
+                <input id="nd-recipient-email" type="email" value="${escapeHtml(appData.contacts[0]?.email || '')}" placeholder="recipient@company.com" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
+              </div>
             </div>
 
             <div>
@@ -1513,7 +1309,11 @@ jobs:
         const pickEl = document.getElementById('nd-contact-pick');
         if (pickEl) {
           pickEl.addEventListener('change', () => {
-            if (pickEl.value) document.getElementById('nd-recipient').value = pickEl.value;
+            const chosen = appData.contacts.find(c => c.id === pickEl.value);
+            if (chosen) {
+              document.getElementById('nd-recipient').value = chosen.name;
+              document.getElementById('nd-recipient-email').value = chosen.email || '';
+            }
           });
         }
 
@@ -1527,10 +1327,11 @@ jobs:
 
         document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
 
-        document.getElementById('newdoc-form').addEventListener('submit', (e) => {
+        document.getElementById('newdoc-form').addEventListener('submit', async (e) => {
           e.preventDefault();
           const title = document.getElementById('nd-title').value.trim();
           const recipient = document.getElementById('nd-recipient').value.trim();
+          const recipientEmail = document.getElementById('nd-recipient-email').value.trim();
           const docNumber = (document.getElementById('nd-num').value.trim() || suggestedNum).toUpperCase();
           const reason = document.getElementById('nd-reason').value;
           const dueDate = document.getElementById('nd-due').value || defaultDue;
@@ -1546,17 +1347,27 @@ jobs:
           const newId = uid();
           const initRev = initialRevisionForStyle(appData.numbering.revisionStyle);
           const today = todayStr();
+          let fileDataUrl = '';
+          let fileType = '';
 
           if (pendingFileObj) {
+            fileType = pendingFileObj.type || '';
             sessionFiles.set(newId, {
               url: URL.createObjectURL(pendingFileObj),
               name: pendingFileObj.name,
-              type: pendingFileObj.type
+              type: fileType,
+              file: pendingFileObj
             });
+            if (pendingFileObj.size <= MAX_CLOUD_FILE_BYTES) {
+              try {
+                fileDataUrl = await readFileAsDataUrl(pendingFileObj);
+              } catch (_) {}
+            }
           }
 
-          appData.documents.unshift({
+          const createdDoc = {
             id: newId,
+            isSample: false,
             docNumber,
             title,
             direction: 'OUTGOING',
@@ -1564,13 +1375,19 @@ jobs:
             revision: initRev,
             status: 'Awaiting Reply',
             sender: appData.settings.userName,
+            senderEmail: appData.settings.userEmail,
             recipient,
+            recipientEmail,
             sentDate: today,
             dueDate,
             replyDate: '',
             replyComments: '',
             coverNotes,
             fileName: pendingFileObj ? pendingFileObj.name : '',
+            fileType,
+            fileDataUrl,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
             history: [{
               revision: initRev,
               date: today,
@@ -1578,91 +1395,55 @@ jobs:
               action: `Sent (${reason})`,
               comments: coverNotes || `Transmitted to ${recipient}.`
             }]
-          });
+          };
 
+          appData.documents.unshift(createdDoc);
           appData.numbering.nextOutgoingSeq += 1;
           saveState();
-          closeModal();
+          syncDocToCloud(createdDoc);
           render();
-          showToast(`Sent ${docNumber} to ${recipient}`);
+          showDeliverySheetModal(createdDoc);
         });
       }
 
-      function showIncomingReplyModal(doc) {
-        let selectedStatus = 'Approved';
-
+      function showDeliverySheetModal(doc) {
         openModal(`
           <div class="flex items-center justify-between">
-            <h3 class="text-base font-extrabold">Reply to ${escapeHtml(doc.docNumber)}</h3>
-            <button type="button" data-close-modal class="p-1.5 rounded-lg text-slate-400">&times;</button>
+            <h3 class="text-base font-extrabold text-emerald-700 dark:text-emerald-400">Document Recorded!</h3>
+            <button type="button" data-close-modal class="p-1.5 text-slate-400">&times;</button>
           </div>
-
-          <div id="reply-err" class="hidden text-xs font-semibold text-red-600 bg-red-50 dark:bg-red-950/50 rounded-xl p-2.5"></div>
-
-          <div class="space-y-2" id="reply-options-wrap">
-            ${REPLY_OPTIONS.map((opt, idx) => `
-              <button type="button" data-reply-opt="${escapeHtml(opt.label)}" class="w-full p-3 rounded-xl border text-left text-xs font-bold flex items-center justify-between transition ${
-                idx === 0
-                  ? 'border-brand-600 bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-100'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-              }">
-                <span>${escapeHtml(opt.label)}</span>
-                <span class="reply-check ${idx === 0 ? '' : 'hidden'}">&#10003;</span>
-              </button>
-            `).join('')}
-          </div>
-
-          <div>
-            <label class="block text-xs font-semibold mb-1">Comments</label>
-            <textarea id="reply-comments" rows="3" placeholder="Add review comments or instructions..." class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm"></textarea>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2">
-            <button type="button" data-close-modal class="py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">Cancel</button>
-            <button id="submit-reply-btn" type="button" class="py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold shadow-sm">Submit Reply</button>
+          <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            <strong>${escapeHtml(doc.docNumber)}</strong> (${escapeHtml(doc.title)}) ${cloud.connected
+              ? `was synced <strong>in-app</strong> to <strong>${escapeHtml(doc.recipientEmail || doc.recipient)}</strong>.`
+              : `is saved in your Outgoing list.`}
+            You can also deliver it <strong>outside the app</strong> right now:
+          </p>
+          <div class="grid grid-cols-1 gap-2">
+            <button id="deliv-wa" type="button" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+              Send via WhatsApp
+            </button>
+            <button id="deliv-email" type="button" class="w-full py-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm">
+              Send via Email ${doc.recipientEmail ? `(${escapeHtml(doc.recipientEmail)})` : ''}
+            </button>
+            <button id="deliv-native" type="button" class="w-full py-3 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold">
+              Share File &amp; Details (Android Share Sheet)
+            </button>
+            <button type="button" data-close-modal class="w-full py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">
+              Done
+            </button>
           </div>
         `);
 
         document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
+        document.getElementById('deliv-wa')?.addEventListener('click', () => shareViaWhatsApp(doc));
+        document.getElementById('deliv-email')?.addEventListener('click', () => shareViaEmail(doc));
+        document.getElementById('deliv-native')?.addEventListener('click', () => shareViaNativeSheet(doc));
+      }
 
-        document.querySelectorAll('[data-reply-opt]').forEach(btn => {
-          btn.addEventListener('click', () => {
-            selectedStatus = btn.getAttribute('data-reply-opt');
-            document.querySelectorAll('[data-reply-opt]').forEach(other => {
-              const active = other.getAttribute('data-reply-opt') === selectedStatus;
-              other.className = `w-full p-3 rounded-xl border text-left text-xs font-bold flex items-center justify-between transition ${
-                active
-                  ? 'border-brand-600 bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-100'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-              }`;
-              other.querySelector('.reply-check').classList.toggle('hidden', !active);
-            });
-          });
-        });
-
-        document.getElementById('submit-reply-btn').addEventListener('click', () => {
-          const comments = document.getElementById('reply-comments').value.trim();
-          const opt = REPLY_OPTIONS.find(o => o.label === selectedStatus);
-          if (opt && opt.requiresComment && !comments) {
-            const err = document.getElementById('reply-err');
-            err.textContent = `Please enter comments for "${selectedStatus}".`;
-            err.classList.remove('hidden');
-            return;
-          }
-
-          const today = todayStr();
-          doc.status = selectedStatus;
-          doc.replyDate = today;
-          doc.replyComments = comments;
-          doc.history.unshift({
-            revision: doc.revision,
-            date: today,
-            actor: appData.settings.userName,
-            action: `Replied: ${selectedStatus}`,
-            comments: comments || `Marked as ${selectedStatus}.`
-          });
-
+      function showIncomingReplyModal(doc) {
+// ... existing code ... -->
           saveState();
+          syncDocToCloud(doc);
           closeModal();
           render();
           showToast(`Replied: ${selectedStatus}`);
@@ -1670,48 +1451,8 @@ jobs:
       }
 
       function showResubmitModal(doc) {
-        const nextRev = nextRevision(doc.revision, appData.numbering.revisionStyle);
-        const defaultDue = dateOffsetStr(appData.settings.defaultDueDays || 7);
-        let updatedFileObj = null;
-
-        openModal(`
-          <div class="flex items-center justify-between">
-            <h3 class="text-base font-extrabold">Resubmit as Rev ${escapeHtml(nextRev)}</h3>
-            <button type="button" data-close-modal class="p-1.5 rounded-lg text-slate-400">&times;</button>
-          </div>
-          <p class="text-xs text-slate-500">${escapeHtml(doc.docNumber)} will increment from Rev ${escapeHtml(doc.revision)} to Rev ${escapeHtml(nextRev)} and be re-sent to ${escapeHtml(doc.recipient)}.</p>
-
-          <label class="block cursor-pointer rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-600 p-3 text-center">
-            <div id="resub-file-label" class="text-xs font-bold text-brand-600 dark:text-brand-100">+ Attach Updated File (Optional)</div>
-            <input id="resub-file" type="file" class="hidden" />
-          </label>
-
-          <div>
-            <label class="block text-xs font-semibold mb-1">New Due Date</label>
-            <input id="resub-due" type="date" value="${defaultDue}" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
-          </div>
-
-          <div>
-            <label class="block text-xs font-semibold mb-1">Resubmission Notes</label>
-            <textarea id="resub-notes" rows="3" placeholder="Explain changes made for this revision..." class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm"></textarea>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2">
-            <button type="button" data-close-modal class="py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">Cancel</button>
-            <button id="confirm-resub-btn" type="button" class="py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold shadow-sm">Resubmit</button>
-          </div>
-        `);
-
-        document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
-        document.getElementById('resub-file').addEventListener('change', (e) => {
-          const f = e.target.files && e.target.files[0];
-          if (f) {
-            updatedFileObj = f;
-            document.getElementById('resub-file-label').textContent = `Updated file: ${f.name}`;
-          }
-        });
-
-        document.getElementById('confirm-resub-btn').addEventListener('click', () => {
+// ... existing code ... -->
+        document.getElementById('confirm-resub-btn').addEventListener('click', async () => {
           const notes = document.getElementById('resub-notes').value.trim();
           const newDue = document.getElementById('resub-due').value || defaultDue;
           const today = todayStr();
@@ -1720,9 +1461,16 @@ jobs:
             sessionFiles.set(doc.id, {
               url: URL.createObjectURL(updatedFileObj),
               name: updatedFileObj.name,
-              type: updatedFileObj.type
+              type: updatedFileObj.type,
+              file: updatedFileObj
             });
             doc.fileName = updatedFileObj.name;
+            doc.fileType = updatedFileObj.type || '';
+            if (updatedFileObj.size <= MAX_CLOUD_FILE_BYTES) {
+              try {
+                doc.fileDataUrl = await readFileAsDataUrl(updatedFileObj);
+              } catch (_) {}
+            }
           }
 
           doc.revision = nextRev;
@@ -1741,216 +1489,56 @@ jobs:
           });
 
           saveState();
-          closeModal();
+          syncDocToCloud(doc);
           render();
-          showToast(`Resubmitted ${doc.docNumber} as Rev ${nextRev}`);
+          showDeliverySheetModal(doc);
         });
       }
 
       function showCloseDocModal(doc) {
-        openModal(`
-          <h3 class="text-base font-extrabold">Close ${escapeHtml(doc.docNumber)}?</h3>
-          <p class="text-xs text-slate-500">Closing marks this transmittal complete and archives it in the Master Register.</p>
-          <div>
-            <label class="block text-xs font-semibold mb-1">Closing Note</label>
-            <textarea id="close-doc-note" rows="2" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm">All comments addressed. Document closed.</textarea>
-          </div>
-          <div class="grid grid-cols-2 gap-2">
-            <button type="button" data-close-modal class="py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">Cancel</button>
-            <button id="confirm-close-doc" type="button" class="py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold">Close Document</button>
-          </div>
-        `);
-
-        document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
-        document.getElementById('confirm-close-doc').addEventListener('click', () => {
-          const note = document.getElementById('close-doc-note').value.trim();
-          doc.status = 'Closed';
-          doc.history.unshift({
-            revision: doc.revision,
-            date: todayStr(),
-            actor: appData.settings.userName,
-            action: 'Closed Document',
-            comments: note || 'Document transmittal closed.'
-          });
+// ... existing code ... -->
           saveState();
+          syncDocToCloud(doc);
           closeModal();
           render();
           showToast(`${doc.docNumber} closed.`);
         });
       }
-
-      function showAddContactModal() {
-        openModal(`
-          <h3 class="text-base font-extrabold">Add New Contact</h3>
-          <form id="contact-form" class="space-y-3">
-            <div>
-              <label class="block text-xs font-semibold mb-1">Full Name *</label>
-              <input id="c-name" type="text" required class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold mb-1">Company / Department</label>
-              <input id="c-org" type="text" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold mb-1">Role / Position</label>
-              <input id="c-role" type="text" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold mb-1">Email</label>
-              <input id="c-email" type="email" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
-            </div>
-            <div class="grid grid-cols-2 gap-2">
-              <button type="button" data-close-modal class="py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">Cancel</button>
-              <button type="submit" class="py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold">Save Contact</button>
-            </div>
-          </form>
-        `);
-
-        document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
-        document.getElementById('contact-form').addEventListener('submit', (e) => {
-          e.preventDefault();
-          const name = document.getElementById('c-name').value.trim();
-          if (!name) return;
-          appData.contacts.unshift({
-            id: uid(),
-            name,
-            organization: document.getElementById('c-org').value.trim() || 'External Partner',
-            role: document.getElementById('c-role').value.trim() || 'Contact',
-            email: document.getElementById('c-email').value.trim()
-          });
-          saveState();
-          closeModal();
-          render();
-          showToast(`Added contact: ${name}`);
-        });
-      }
-
+// ... existing code ... -->
       function showFilePreviewModal(doc) {
         const liveFile = sessionFiles.get(doc.id);
-        if (liveFile) {
-          const isImg = liveFile.type && liveFile.type.startsWith('image/');
+        const fileUrl = liveFile ? liveFile.url : (doc.fileDataUrl || '');
+        const fileType = liveFile ? liveFile.type : (doc.fileType || '');
+        const fileName = liveFile ? liveFile.name : doc.fileName;
+
+        if (fileUrl) {
+          const isImg = fileType && fileType.startsWith('image/');
           openModal(`
             <div class="flex items-center justify-between">
-              <h3 class="text-sm font-extrabold truncate pr-2">${escapeHtml(liveFile.name)}</h3>
+              <h3 class="text-sm font-extrabold truncate pr-2">${escapeHtml(fileName)}</h3>
               <button type="button" data-close-modal class="p-1.5 text-slate-400">&times;</button>
             </div>
             ${isImg
-              ? `<img src="${liveFile.url}" alt="Attached Document" class="w-full max-h-80 object-contain rounded-xl border border-slate-200 dark:border-slate-700" />`
+              ? `<img src="${fileUrl}" alt="Attached Document" class="w-full max-h-80 object-contain rounded-xl border border-slate-200 dark:border-slate-700" />`
               : `<div class="rounded-xl bg-slate-100 dark:bg-slate-900 p-6 text-center space-y-2">
-                  <div class="text-xs font-bold">File Ready: ${escapeHtml(liveFile.name)}</div>
+                  <div class="text-xs font-bold">File Ready: ${escapeHtml(fileName)}</div>
                   <p class="text-[11px] text-slate-500">Tap below to open or download this file on your device.</p>
                 </div>`
             }
             <div class="grid grid-cols-2 gap-2">
               <button type="button" data-close-modal class="py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">Close</button>
-              <a href="${liveFile.url}" download="${escapeHtml(liveFile.name)}" target="_blank" rel="noopener" class="py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold text-center">Open / Download</a>
+              <a href="${fileUrl}" download="${escapeHtml(fileName)}" target="_blank" rel="noopener" class="py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold text-center">Open / Download</a>
             </div>
           `);
         } else {
-          openModal(`
-            <div class="flex items-center justify-between">
-              <h3 class="text-sm font-extrabold truncate pr-2">${escapeHtml(doc.fileName)}</h3>
-              <button type="button" data-close-modal class="p-1.5 text-slate-400">&times;</button>
-            </div>
-            <div class="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-4 space-y-2 text-xs">
-              <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-                <span class="font-extrabold text-brand-600">JK-DOCS TRANSMITTAL SHEET</span>
-                <span class="font-bold">Rev ${escapeHtml(doc.revision)}</span>
-              </div>
-              <div><strong>Doc No:</strong> ${escapeHtml(doc.docNumber)}</div>
-              <div><strong>Title:</strong> ${escapeHtml(doc.title)}</div>
-              <div><strong>From:</strong> ${escapeHtml(doc.sender)}</div>
-              <div><strong>To:</strong> ${escapeHtml(doc.recipient)}</div>
-              <div><strong>Reason:</strong> ${escapeHtml(doc.reason)}</div>
-              <div><strong>Notes:</strong> ${escapeHtml(doc.coverNotes || 'None')}</div>
-              <p class="pt-2 text-[11px] text-slate-500 italic">Sample document preview. Use "Replace File from Device" to attach a real PDF or image from your phone.</p>
-            </div>
-            <button type="button" data-close-modal class="w-full py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold">Done</button>
-          `);
-        }
-        document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
-      }
-
-      function showConfirmModal(title, message, confirmLabel, danger, onConfirm) {
-        openModal(`
-          <h3 class="text-base font-extrabold">${escapeHtml(title)}</h3>
-          <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${escapeHtml(message)}</p>
-          <div class="grid grid-cols-2 gap-2 pt-1">
-            <button type="button" data-close-modal class="py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">Cancel</button>
-            <button id="confirm-yes-btn" type="button" class="py-2.5 rounded-xl ${danger ? 'bg-red-600' : 'bg-brand-600'} text-white text-xs font-bold">${escapeHtml(confirmLabel)}</button>
-          </div>
-        `);
-        document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
-        document.getElementById('confirm-yes-btn').addEventListener('click', () => {
-          closeModal();
-          onConfirm();
-        });
-      }
-
-      // ======================================================================
-      // 11. MAIN RENDER & EVENT BINDING
-      // ======================================================================
-
-      function render() {
-        applyTheme();
-
-        const signInView = document.getElementById('signin-view');
-        const mainApp = document.getElementById('main-app');
-
-        if (!appData.settings.isSignedIn) {
-          signInView.classList.remove('hidden');
-          mainApp.classList.add('hidden');
-          document.getElementById('signin-name').value = appData.settings.userName || '';
-          document.getElementById('signin-email').value = appData.settings.userEmail || '';
-          return;
-        }
-
-        signInView.classList.add('hidden');
-        mainApp.classList.remove('hidden');
-
-        const backBtn = document.getElementById('topbar-back');
-        const brandIcon = document.getElementById('topbar-brand');
-        const titleEl = document.getElementById('topbar-title');
-        const subEl = document.getElementById('topbar-subtitle');
-        const profileBtn = document.getElementById('profile-btn');
-        const bottomNav = document.getElementById('bottom-nav');
-
-        const selectedDoc = ui.selectedDocId
-          ? appData.documents.find(d => d.id === ui.selectedDocId)
-          : null;
-
-        const isSubScreen = Boolean(selectedDoc || ui.profileView);
-        backBtn.classList.toggle('hidden', !isSubScreen);
-        brandIcon.classList.toggle('hidden', isSubScreen);
-        profileBtn.classList.toggle('hidden', Boolean(ui.profileView));
-        bottomNav.classList.toggle('hidden', isSubScreen);
-
-        const actionCount = getActionRequiredDocs().length;
-        const awaitCount = getAwaitingReplyDocs().length;
-        const badgeIn = document.getElementById('badge-incoming');
-        const badgeOut = document.getElementById('badge-outgoing');
-        badgeIn.textContent = actionCount > 9 ? '9+' : String(actionCount);
-        badgeIn.classList.toggle('hidden', actionCount === 0);
-        badgeOut.textContent = awaitCount > 9 ? '9+' : String(awaitCount);
-        badgeOut.classList.toggle('hidden', awaitCount === 0);
-
-        document.querySelectorAll('.nav-tab-btn').forEach(btn => {
-          const active = btn.getAttribute('data-tab') === ui.activeTab;
-          btn.className = `nav-tab-btn relative flex flex-col items-center justify-center py-1.5 px-2 rounded-xl transition ${
-            active
-              ? 'text-brand-600 dark:text-brand-100 bg-brand-50 dark:bg-brand-900/40'
-              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`;
-        });
-
-        const screenEl = document.getElementById('screen-content');
-
+// ... existing code ... -->
         if (ui.profileView) {
           const titles = {
             MENU: ['Profile & Account', 'JK-DOCS'],
             SETTINGS: ['Settings', 'Profile & Data Management'],
             CONTACTS: ['Contacts', 'Recipients & Senders'],
             NUMBERING: ['Numbering Codes', 'Document & Revision Format'],
+            CLOUD_SYNC: ['In-App Cloud Sync', 'Multi-User Live Delivery'],
             GITHUB_APK: ['GitHub APK Builder', 'Compile JK-DOCS.apk on Phone']
           };
           const [t, s] = titles[ui.profileView] || titles.MENU;
@@ -1959,142 +1547,33 @@ jobs:
           screenEl.innerHTML = renderProfileScreen();
           bindProfileEvents();
         } else if (selectedDoc) {
+          const selDir = effectiveDirection(selectedDoc);
           titleEl.textContent = selectedDoc.docNumber;
-          subEl.textContent = `${selectedDoc.direction === 'INCOMING' ? 'Incoming' : 'Outgoing'} • Rev ${selectedDoc.revision}`;
+          subEl.textContent = `${selDir === 'INCOMING' ? 'Incoming' : 'Outgoing'} • Rev ${selectedDoc.revision}`;
           screenEl.innerHTML = renderDocumentDetailScreen(selectedDoc);
           bindDetailEvents(selectedDoc);
         } else {
-          const tabNames = { HOME: 'Home', INCOMING: 'Incoming', OUTGOING: 'Outgoing', REGISTER: 'Register' };
-          titleEl.textContent = 'JK-DOCS';
-          subEl.textContent = tabNames[ui.activeTab];
-
-          if (ui.activeTab === 'HOME') {
-            screenEl.innerHTML = renderHomeScreen();
-            bindHomeEvents();
-          } else if (ui.activeTab === 'INCOMING') {
-            screenEl.innerHTML = renderIncomingScreen();
-            bindIncomingEvents();
-          } else if (ui.activeTab === 'OUTGOING') {
-            screenEl.innerHTML = renderOutgoingScreen();
-            bindOutgoingEvents();
-          } else {
-            screenEl.innerHTML = renderRegisterScreen();
-            bindRegisterEvents();
-          }
-        }
-
-        document.querySelectorAll('[data-open-doc]').forEach(el => {
-          el.addEventListener('click', () => {
-            ui.selectedDocId = el.getAttribute('data-open-doc');
-            window.scrollTo({ top: 0, behavior: 'instant' });
-            render();
-          });
-        });
-      }
-
-      // ---------- SCREEN EVENT BINDERS ----------
-
-      function bindHomeEvents() {
-        document.getElementById('home-new-doc-btn')?.addEventListener('click', showNewDocumentModal);
-        document.getElementById('kpi-action')?.addEventListener('click', () => {
-          ui.incomingFilter = 'ACTION_REQUIRED';
-          ui.activeTab = 'INCOMING';
-          render();
-        });
-        document.getElementById('kpi-awaiting')?.addEventListener('click', () => {
-          ui.outgoingFilter = 'AWAITING_REPLY';
-          ui.activeTab = 'OUTGOING';
-          render();
-        });
-        document.getElementById('kpi-overdue')?.addEventListener('click', () => {
-          ui.registerSearch = '';
-          ui.registerDir = 'ALL';
-          ui.registerStatus = 'ALL';
-          ui.registerOverdueOnly = true;
-          ui.activeTab = 'REGISTER';
-          render();
-        });
-        document.getElementById('home-view-register')?.addEventListener('click', () => {
-          ui.activeTab = 'REGISTER';
-          render();
-        });
-        document.getElementById('home-github-apk-btn')?.addEventListener('click', () => {
-          ui.profileView = 'GITHUB_APK';
-          render();
-        });
-      }
-
-      function bindIncomingEvents() {
-        document.querySelectorAll('[data-in-filter]').forEach(btn => {
-          btn.addEventListener('click', () => {
-            ui.incomingFilter = btn.getAttribute('data-in-filter');
-            render();
-          });
-        });
-      }
-
-      function bindOutgoingEvents() {
-        document.querySelectorAll('[data-out-filter]').forEach(btn => {
-          btn.addEventListener('click', () => {
-            ui.outgoingFilter = btn.getAttribute('data-out-filter');
-            render();
-          });
-        });
-        document.getElementById('out-new-btn')?.addEventListener('click', showNewDocumentModal);
-      }
-
-      function bindRegisterEvents() {
-        document.getElementById('export-excel-btn')?.addEventListener('click', () => {
-          exportRegisterToExcelCsv(getFilteredRegister());
-        });
-
-        const searchEl = document.getElementById('reg-search');
-        if (searchEl) {
-          searchEl.addEventListener('input', (e) => {
-            ui.registerSearch = e.target.value;
-            const pos = e.target.selectionStart;
-            render();
-            const restored = document.getElementById('reg-search');
-            if (restored) {
-              restored.focus();
-              restored.setSelectionRange(pos, pos);
-            }
-          });
-        }
-
-        document.querySelectorAll('[data-reg-dir]').forEach(btn => {
-          btn.addEventListener('click', () => {
-            ui.registerDir = btn.getAttribute('data-reg-dir');
-            render();
-          });
-        });
-
-        document.getElementById('reg-overdue-toggle')?.addEventListener('click', () => {
-          ui.registerOverdueOnly = !ui.registerOverdueOnly;
-          render();
-        });
-
-        document.getElementById('reg-status-select')?.addEventListener('change', (e) => {
-          ui.registerStatus = e.target.value;
-          render();
-        });
-
-        document.getElementById('reg-clear-btn')?.addEventListener('click', () => {
-          ui.registerSearch = '';
-          ui.registerDir = 'ALL';
-          ui.registerStatus = 'ALL';
-          ui.registerOverdueOnly = false;
-          render();
-        });
-      }
-
+// ... existing code ... -->
       function bindDetailEvents(doc) {
+        document.getElementById('detail-share-wa')?.addEventListener('click', () => shareViaWhatsApp(doc));
+        document.getElementById('detail-share-email')?.addEventListener('click', () => shareViaEmail(doc));
+        document.getElementById('detail-share-native')?.addEventListener('click', () => shareViaNativeSheet(doc));
+        document.getElementById('detail-share-copy')?.addEventListener('click', () => {
+          copyTextSafe(buildTransmittalShareText(doc), 'Transmittal summary copied!');
+        });
+
         document.getElementById('detail-open-file')?.addEventListener('click', () => showFilePreviewModal(doc));
-        document.getElementById('detail-file-input')?.addEventListener('change', (e) => {
+        document.getElementById('detail-file-input')?.addEventListener('change', async (e) => {
           const f = e.target.files && e.target.files[0];
           if (!f) return;
-          sessionFiles.set(doc.id, { url: URL.createObjectURL(f), name: f.name, type: f.type });
+          sessionFiles.set(doc.id, { url: URL.createObjectURL(f), name: f.name, type: f.type, file: f });
           doc.fileName = f.name;
+          doc.fileType = f.type || '';
+          if (f.size <= MAX_CLOUD_FILE_BYTES) {
+            try {
+              doc.fileDataUrl = await readFileAsDataUrl(f);
+            } catch (_) {}
+          }
           doc.history.unshift({
             revision: doc.revision,
             date: todayStr(),
@@ -2103,6 +1582,7 @@ jobs:
             comments: `Attached file: ${f.name}`
           });
           saveState();
+          syncDocToCloud(doc);
           render();
           showToast(`Attached: ${f.name}`);
         });
@@ -2113,12 +1593,13 @@ jobs:
         document.getElementById('detail-delete-btn')?.addEventListener('click', () => {
           showConfirmModal(
             `Delete ${doc.docNumber}?`,
-            'This will permanently remove this document and its history from your device.',
+            'This will permanently remove this document and its history.',
             'Delete',
             true,
             () => {
               appData.documents = appData.documents.filter(d => d.id !== doc.id);
               sessionFiles.delete(doc.id);
+              deleteDocFromCloud(doc.id);
               ui.selectedDocId = null;
               saveState();
               render();
@@ -2129,43 +1610,7 @@ jobs:
       }
 
       function bindProfileEvents() {
-        document.querySelectorAll('[data-profile-nav]').forEach(btn => {
-          btn.addEventListener('click', () => {
-            ui.profileView = btn.getAttribute('data-profile-nav');
-            render();
-          });
-        });
-
-        document.getElementById('profile-signout-btn')?.addEventListener('click', () => {
-          showConfirmModal(
-            'Sign Out of JK-DOCS?',
-            'All your local documents, contacts, and numbering codes stay safely saved on your phone.',
-            'Sign Out',
-            true,
-            () => {
-              appData.settings.isSignedIn = false;
-              ui.profileView = null;
-              ui.selectedDocId = null;
-              saveState();
-              render();
-            }
-          );
-        });
-
-        // Settings form
-        document.getElementById('settings-form')?.addEventListener('submit', (e) => {
-          e.preventDefault();
-          appData.settings.userName = document.getElementById('set-name').value.trim() || 'J. Khalid';
-          appData.settings.userEmail = document.getElementById('set-email').value.trim() || 'jkhalid@jk-docs.com';
-          appData.settings.userRole = document.getElementById('set-role').value.trim() || 'Document Controller';
-          appData.settings.defaultDueDays = Math.max(1, Math.min(365, parseInt(document.getElementById('set-days').value, 10) || 7));
-          appData.settings.themeMode = document.getElementById('set-theme').value;
-          saveState();
-          ui.profileView = 'MENU';
-          render();
-          showToast('Settings saved.');
-        });
-
+// ... existing code ... -->
         // Clear all documents (start completely fresh)
         document.getElementById('clear-all-btn')?.addEventListener('click', () => {
           showConfirmModal(
@@ -2174,6 +1619,8 @@ jobs:
             'Clear All',
             true,
             () => {
+              const idsToDelete = appData.documents.map(d => d.id);
+              idsToDelete.forEach(id => deleteDocFromCloud(id));
               appData.documents = [];
               appData.numbering.nextIncomingSeq = 1;
               appData.numbering.nextOutgoingSeq = 1;
@@ -2188,129 +1635,46 @@ jobs:
           );
         });
 
+        // Cloud Sync connect button
+        document.getElementById('cloud-connect-btn')?.addEventListener('click', async () => {
+          const raw = document.getElementById('cloud-config-input')?.value.trim();
+          if (!raw) {
+            showToast('Please paste your Firebase config JSON first.');
+            return;
+          }
+          try {
+            const parsed = JSON.parse(raw);
+            const ok = await initCloudSync(parsed);
+            showToast(ok ? 'In-App Cloud Sync connected!' : 'Could not connect. Check your config.');
+            render();
+          } catch (_) {
+            showToast('Invalid JSON format. Make sure keys and values use double quotes.');
+          }
+        });
+
         // Restore sample demo data
-        document.getElementById('reset-demo-btn')?.addEventListener('click', () => {
-          showConfirmModal(
-            'Restore Sample Demo Data?',
-            'This loads the starter Incoming/Outgoing demo documents, contacts, and numbering codes.',
-            'Restore',
-            false,
-            () => {
-              const keepSettings = appData.settings;
-              appData = defaultState();
-              appData.settings = keepSettings;
-              sessionFiles.clear();
-              ui.selectedDocId = null;
-              ui.profileView = null;
-              ui.activeTab = 'HOME';
-              saveState();
-              render();
-              showToast('Sample demo data restored.');
-            }
-          );
-        });
-
-        // Contacts
-        document.getElementById('add-contact-btn')?.addEventListener('click', showAddContactModal);
-        document.querySelectorAll('[data-del-contact]').forEach(btn => {
-          btn.addEventListener('click', () => {
-            const cid = btn.getAttribute('data-del-contact');
-            appData.contacts = appData.contacts.filter(c => c.id !== cid);
-            saveState();
-            render();
-            showToast('Contact removed.');
-          });
-        });
-
-        // Numbering live preview + save
-        const numForm = document.getElementById('numbering-form');
-        if (numForm) {
-          const updateNumPreview = () => {
-            const draft = {
-              projectCode: document.getElementById('num-proj').value.trim() || 'JK',
-              outgoingCode: document.getElementById('num-out').value.trim() || 'OUT',
-              incomingCode: document.getElementById('num-in').value.trim() || 'IN',
-              separator: document.getElementById('num-sep').value || '-',
-              revisionStyle: document.getElementById('num-rev-style').value,
-              nextOutgoingSeq: Math.max(1, parseInt(document.getElementById('num-out-seq').value, 10) || 1),
-              nextIncomingSeq: Math.max(1, parseInt(document.getElementById('num-in-seq').value, 10) || 1)
-            };
-            const r = initialRevisionForStyle(draft.revisionStyle);
-            document.getElementById('num-preview-out').textContent = `Next Outgoing: ${formatDocNumber(draft, 'OUTGOING', draft.nextOutgoingSeq)} (Rev ${r})`;
-            document.getElementById('num-preview-in').textContent = `Next Incoming: ${formatDocNumber(draft, 'INCOMING', draft.nextIncomingSeq)} (Rev ${r})`;
-            return draft;
-          };
-          numForm.addEventListener('input', updateNumPreview);
-          numForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            appData.numbering = updateNumPreview();
-            saveState();
-            ui.profileView = 'MENU';
-            render();
-            showToast('Numbering codes saved.');
-          });
-        }
-
-        // GitHub APK Builder actions
-        document.getElementById('copy-gh-yaml-btn')?.addEventListener('click', () => {
-          copyTextSafe(GITHUB_WORKFLOW_YAML, 'Copied build-jk-docs-apk.yml! Paste it in GitHub.');
-        });
-        document.getElementById('dl-gh-yaml-btn')?.addEventListener('click', () => {
-          const ok = downloadTextFile('build-jk-docs-apk.yml', GITHUB_WORKFLOW_YAML, 'text/yaml;charset=utf-8;');
-          showToast(ok ? 'Downloaded build-jk-docs-apk.yml!' : 'Download failed. Use Copy instead.');
-        });
-      }
-
+// ... existing code ... -->
       // ---------- GLOBAL STATIC CONTROLS ----------
 
-      document.getElementById('profile-btn').addEventListener('click', () => {
+      document.getElementById('cloud-status-btn').addEventListener('click', () => {
         ui.selectedDocId = null;
-        ui.profileView = 'MENU';
+        ui.profileView = 'CLOUD_SYNC';
         render();
       });
 
-      document.getElementById('topbar-back').addEventListener('click', () => {
-        if (ui.selectedDocId) {
-          ui.selectedDocId = null;
-        } else if (ui.profileView && ui.profileView !== 'MENU') {
-          ui.profileView = 'MENU';
-        } else {
-          ui.profileView = null;
-        }
-        render();
-      });
-
-      document.querySelectorAll('.nav-tab-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          ui.activeTab = btn.getAttribute('data-tab');
-          ui.selectedDocId = null;
-          ui.profileView = null;
-          window.scrollTo({ top: 0, behavior: 'instant' });
-          render();
-        });
-      });
-
-      document.getElementById('signin-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        const name = document.getElementById('signin-name').value.trim();
-        const email = document.getElementById('signin-email').value.trim();
-        if (!name || !email) {
-          const err = document.getElementById('signin-error');
-          err.textContent = 'Please enter your name and email.';
-          err.classList.remove('hidden');
-          return;
-        }
-        appData.settings.userName = name;
-        appData.settings.userEmail = email;
-        appData.settings.isSignedIn = true;
-        ui.activeTab = 'HOME';
-        saveState();
-        render();
-        showToast(`Welcome back, ${name}`);
-      });
-
-      // Initial Boot
+      document.getElementById('profile-btn').addEventListener('click', () => {
+// ... existing code ... -->
+      // Initial Boot & Auto-Connect Cloud Sync if configured
       render();
+      updateCloudStatusBadge();
+
+      if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+        try {
+          initCloudSync(JSON.parse(__firebase_config));
+        } catch (_) {}
+      } else if (CUSTOM_FIREBASE_CONFIG) {
+        initCloudSync(CUSTOM_FIREBASE_CONFIG);
+      }
     })();
   </script>
 </body>
