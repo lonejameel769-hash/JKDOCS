@@ -523,7 +523,7 @@ jobs:
         const headers = [
           'Document Number', 'Direction', 'Title', 'Revision', 'Status', 'Reason',
           'Sender', 'Recipient', 'Sent / Received Date', 'Due Date', 'Reply Date',
-          'Overdue', 'Attachment', 'Latest Comments'
+          'Overdue', 'Attachment', 'Latest Comments', 'Reviewer', 'Response Logged'
         ];
         const rows = docs.map(d => {
           const latest = d.replyComments || (d.history && d.history[0] ? d.history[0].comments : d.coverNotes) || '';
@@ -541,7 +541,9 @@ jobs:
             d.replyDate || '-',
             isOverdue(d) ? 'YES' : 'NO',
             d.fileName || 'None',
-            latest
+            latest,
+            d.reviewerName || '-',
+            d.loggedDate || '-'
           ].map(csvCell).join(',');
         });
         const csv = '\uFEFF' + headers.map(csvCell).join(',') + '\n' + rows.join('\n');
@@ -766,14 +768,38 @@ jobs:
                 : [[['Discipline', f.discipline], ['Document Type', f.subType], ['Submitted For', doc.reason]]])]],
             ['REVIEW SECTION', [
               [['Review Status', status]],
-              [['Reviewer Name', ''], ['Signature', '']],
-              [['Date Received', ''], ['Date Returned', done]]]]
+              [['Reviewer Name', doc.reviewerName], ['Signature', '']],
+              [['Date Received', doc.receivedDate], ['Date Returned', done]]]]
           ])
         ];
         for (const c of pages) {
           const img = await out.embedJpg(c.toDataURL('image/jpeg', 0.92));
           out.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 });
         }
+      }
+
+      // Stamp in a new strip above page 1, so nothing is covered
+      async function stampPage(out, page, doc) {
+        const { degrees, rgb } = window.PDFLib;
+        const r = ((page.getRotation().angle % 360) + 360) % 360;
+        const { x, y, width, height } = page.getCropBox();
+        const shown = r % 180 ? height : width;
+        const w = Math.min(shown - 20, Math.max(420, shown * 0.4)), h = w * 0.11, S = h + 10;
+        const box = [x - (r === 90 ? S : 0), y - (r === 180 ? S : 0), width + (r % 180 ? S : 0), height + (r % 180 ? 0 : S)];
+        page.setMediaBox(...box); page.setCropBox(...box);
+        const [sx, sy, sw, sh] = { 0: [x, y + height, width, S], 90: [x - S, y, S, height], 180: [x, y - S, width, S], 270: [x + width, y, S, height] }[r];
+        page.drawRectangle({ x: sx, y: sy, width: sw, height: sh, color: rgb(1, 1, 1) });
+        const c = document.createElement('canvas');
+        c.width = 1400; c.height = 154;
+        const g = c.getContext('2d');
+        g.strokeStyle = g.fillStyle = '#1F4E79'; g.lineWidth = 4; g.strokeRect(2, 2, 1396, 150);
+        g.font = 'bold 40px sans-serif';
+        g.fillText(`Transmittal No.: ${doc.form?.transNo || 'TR-' + doc.docNumber}`, 20, 60, 660);
+        g.fillText(`Document No.: ${doc.docNumber}`, 720, 60, 660);
+        g.fillText(`Revision: ${doc.revision}`, 20, 125, 660);
+        g.fillText(`Date: ${doc.sentDate}`, 720, 125, 660);
+        const [ax, ay] = { 0: [x + 10, y + height + 5], 90: [x - 5, y + 10], 180: [x + width - 10, y - 5], 270: [x + width + 5, y + height - 10] }[r];
+        page.drawImage(await out.embedPng(c.toDataURL()), { x: ax, y: ay, width: w, height: h, rotate: degrees(r) });
       }
 
       async function buildPackage(doc, file) {
@@ -787,6 +813,7 @@ jobs:
         if (doc.form) await addFormPages(out, doc);
         else for (const c of drawCoverPages(buildTransmittalShareText(doc))) await addImage(c, 0);
 
+        const first = out.getPageCount();
         const type = file ? guessMimeType(file.name, file.type) : '';
         let merged = !file;
         if (type === 'application/pdf') {
@@ -804,6 +831,7 @@ jobs:
           await addImage(c, 20);
           merged = true;
         }
+        if (merged && file) await stampPage(out, out.getPage(first), doc);
         const base = `${doc.docNumber}_Rev${doc.revision}`.replace(/[^\w.-]+/g, '_');
         const pdf = new File([await out.save()], `${base}${merged ? '' : '_Transmittal'}.pdf`, { type: 'application/pdf' });
         return merged ? [pdf] : [pdf, file];
@@ -840,7 +868,7 @@ jobs:
 
         let files = null;
         if (file || doc.form) {
-          const key = [doc.id, file?.name, file?.size, JSON.stringify(doc.form), buildTransmittalShareText(doc)].join('|');
+          const key = [doc.id, file?.name, file?.size, JSON.stringify(doc.form), doc.receivedDate, doc.reviewerName, buildTransmittalShareText(doc)].join('|');
           files = packageCache.get(key);
           if (!files) {
             try {
@@ -865,6 +893,24 @@ jobs:
       // ======================================================================
       // 2C. IN-APP CLOUD SYNC ENGINE (DYNAMICALLY LOADED FIRESTORE MULTI-USER)
       // ======================================================================
+
+      const chunkRef = (id, i) => cloud.fsMod.doc(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_files', `${id}_${i}`);
+
+      async function fetchCloudFile(d) {
+        if (!d.fileChunks || sessionFiles.get(d.id)?.key === d.fileKey) return;
+        try {
+          const parts = await Promise.all(Array.from({ length: d.fileChunks }, (_, i) => cloud.fsMod.getDoc(chunkRef(d.id, i))));
+          const file = dataUrlToFile(parts.map(x => x.data().part).join(''), d.fileName, d.fileType);
+          if (!file) return;
+          sessionFiles.set(d.id, { url: URL.createObjectURL(file), name: file.name, type: file.type, file, key: d.fileKey });
+          render();
+        } catch (_) { showToast(`Could not download the file for ${d.docNumber}.`); }
+      }
+
+      setTimeout(() => {
+        const saved = localStorage.getItem('jk_fb_cfg');
+        if (saved && !cloud.connected && cloud.statusText !== 'Connecting...') initCloudSync(JSON.parse(saved));
+      }, 500);
 
       async function initCloudSync(configObj) {
         if (!configObj || !configObj.apiKey || !configObj.projectId) return false;
@@ -899,6 +945,7 @@ jobs:
           if (!cloud.user) return false;
 
           cloud.connected = true;
+          localStorage.setItem('jk_fb_cfg', JSON.stringify(configObj));
           cloud.statusText = 'Cloud Live';
           updateCloudStatusBadge();
 
@@ -909,12 +956,23 @@ jobs:
               const cloudDocs = [];
               snapshot.forEach((snap) => {
                 const data = snap.data();
-                if (data) cloudDocs.push({ ...data, id: snap.id });
+                if (data) cloudDocs.push({ ...data, id: snap.id, synced: true });
               });
               cloudDocs.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
 
-              const localSamples = appData.documents.filter(d => d.isSample);
-              appData.documents = cloudDocs.length > 0 ? cloudDocs : localSamples;
+              const ids = new Set(cloudDocs.map(d => d.id));
+              const known = new Map(appData.documents.map(d => [d.id, d]));
+              appData.documents = [...appData.documents.filter(d => !ids.has(d.id) && (d.isSample ? !cloudDocs.length : !d.synced)), ...cloudDocs];
+              setTimeout(() => cloudDocs.filter(isIncomingForMe).forEach(d => {
+                if (!known.has(d.id)) showToast(`New document received: ${d.docNumber}`);
+                fetchCloudFile(d);
+              }), 0);
+              cloudDocs.forEach(d => {
+                const old = known.get(d.id);
+                if (old && isOutgoingForMe(d) && d.replyDate && (old.status !== d.status || old.replyDate !== d.replyDate)) {
+                  setTimeout(() => showToast(`${d.docNumber}: ${d.status} by ${d.reviewerName || d.recipient}`), 100);
+                }
+              });
               saveState();
               render();
             },
@@ -941,13 +999,30 @@ jobs:
         if (!cloud.connected || !cloud.user || !cloud.db || !cloud.fsMod) return;
         try {
           const ref = cloud.fsMod.doc(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_transmittals', docObj.id);
+          const live = sessionFiles.get(docObj.id);
+          if (live && live.file) {
+            const key = `${live.file.name}|${live.file.size}`;
+            if (live.file.size <= MAX_CLOUD_FILE_BYTES) docObj.fileChunks = 0;
+            else if (live.file.size > 5 * 1024 * 1024) {
+              docObj.fileChunks = 0; docObj.fileDataUrl = '';
+              showToast('File is over 5 MB. Send it outside the app.');
+            } else if (docObj.fileKey !== key || !docObj.fileChunks) {
+              const data = await readFileAsDataUrl(live.file);
+              const n = Math.ceil(data.length / 700000);
+              for (let i = 0; i < n; i++) await cloud.fsMod.setDoc(chunkRef(docObj.id, i), { part: data.slice(i * 700000, (i + 1) * 700000) });
+              docObj.fileChunks = n; docObj.fileDataUrl = '';
+            }
+            docObj.fileKey = key;
+          }
           const payload = {
+            synced: true,
             ...docObj,
             isSample: false,
             updatedAt: Date.now(),
             createdAt: docObj.createdAt || Date.now()
           };
           await cloud.fsMod.setDoc(ref, payload);
+          docObj.synced = true; saveState();
         } catch (err) {
           showToast('Saved locally. Cloud sync error: ' + (err && err.message ? err.message : 'Check connection'));
         }
@@ -958,6 +1033,7 @@ jobs:
         try {
           const ref = cloud.fsMod.doc(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_transmittals', docId);
           await cloud.fsMod.deleteDoc(ref);
+          for (let i = 0; i < 10; i++) await cloud.fsMod.deleteDoc(chunkRef(docId, i));
         } catch (_) {}
       }
 
@@ -1323,8 +1399,8 @@ jobs:
       function getFilteredOutgoing() {
         return appData.documents.filter(d => isOutgoingForMe(d)).filter(d => {
           if (ui.outgoingFilter === 'AWAITING_REPLY') return d.status === 'Awaiting Reply';
-          if (ui.outgoingFilter === 'REPLIED') return d.status !== 'Awaiting Reply' && d.status !== 'Closed';
-          if (ui.outgoingFilter === 'CLOSED') return d.status === 'Closed';
+          if (ui.outgoingFilter === 'REPLIED') return d.status !== 'Awaiting Reply' && !isDone(d);
+          if (ui.outgoingFilter === 'CLOSED') return isDone(d);
           return true;
         });
       }
@@ -1390,6 +1466,40 @@ jobs:
       // ======================================================================
 
       function renderHomeScreen() {
+        const waiting = appData.documents.filter(d => !d.isSample && isOutgoingForMe(d) && d.replyDate && !d.loggedDate);
+        return waiting.map(d => `<button type="button" data-notice="${escapeHtml(d.id)}" class="w-full text-left rounded-2xl p-3.5 bg-amber-50 text-amber-900 border border-amber-300 text-xs font-bold">🔔 ${escapeHtml(d.docNumber)}: ${escapeHtml(d.status)}. Tap to record it.</button>`).join('') + renderHomeBase();
+      }
+
+      document.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-notice]');
+        if (b) { ui.selectedDocId = b.dataset.notice; ui.profileView = null; render(); }
+      });
+
+      const isDone = (d) => d.status === 'Closed' || Boolean(d.loggedDate && ['Approved', 'Approved with Comments', 'Noted'].includes(d.status));
+
+      function showRecordModal(doc) {
+        openModal(`
+          <h3 class="text-base font-extrabold">Record Response: ${escapeHtml(doc.docNumber)}</h3>
+          <div>${fSel('rsStatus', 'Review Status', REPLY_OPTIONS)}${fIn('rsName', 'Reviewer Name', doc.reviewerName)}${fIn('rsDate', 'Date Returned', doc.replyDate || todayStr())}${fIn('rsNote', 'Comments', doc.replyComments)}</div>
+          <button type="button" id="rs-save" class="w-full py-3 rounded-xl bg-brand-600 text-white text-xs font-bold">Log in Register</button>
+          <button type="button" data-close-modal class="w-full py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+        `);
+        const el = (k) => document.querySelector(`[data-f="${k}"]`);
+        if (doc.replyDate) el('rsStatus').value = doc.status;
+        document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
+        document.getElementById('rs-save').addEventListener('click', () => {
+          doc.status = el('rsStatus').value || doc.status;
+          doc.reviewerName = el('rsName').value.trim();
+          doc.replyDate = el('rsDate').value.trim() || todayStr();
+          doc.replyComments = el('rsNote').value.trim();
+          doc.loggedDate = todayStr();
+          (doc.history ||= []).unshift({ revision: doc.revision, date: doc.loggedDate, actor: appData.settings.userName, action: `Logged in Register: ${doc.status}`, comments: doc.replyComments || doc.status });
+          saveState(); syncDocToCloud(doc); closeModal(); render();
+          showToast(`${doc.docNumber} logged in Register.`);
+        });
+      }
+
+      function renderHomeBase() {
         const actionCount = getActionRequiredDocs().length;
         const awaitingCount = getAwaitingReplyDocs().length;
         const overdueCount = getOverdueDocs().length;
@@ -1653,6 +1763,7 @@ jobs:
             </div>
           </div>
 
+          ${dir === 'OUTGOING' && !doc.loggedDate && doc.status !== 'Closed' ? '<button id="detail-record-btn" type="button" class="w-full py-3 rounded-xl bg-amber-500 text-white text-xs font-bold">Record Reviewer Action</button>' : ''}
           <!-- Outside-App Delivery Bar -->
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
             <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Deliver Outside App</div>
@@ -2321,6 +2432,8 @@ jobs:
           doc.status = selectedStatus;
           doc.replyDate = today;
           doc.replyComments = comments;
+          doc.reviewerName = appData.settings.userName;
+          doc.loggedDate = '';
           if (!Array.isArray(doc.history)) doc.history = [];
           doc.history.unshift({
             revision: doc.revision,
@@ -2406,6 +2519,9 @@ jobs:
           doc.dueDate = newDue;
           doc.replyDate = '';
           doc.replyComments = '';
+          doc.receivedDate = '';
+          doc.loggedDate = '';
+          doc.reviewerName = '';
           if (notes) doc.coverNotes = notes;
           if (!Array.isArray(doc.history)) doc.history = [];
           doc.history.unshift({
@@ -2740,12 +2856,19 @@ jobs:
       }
 
       function bindDetailEvents(doc) {
+        if (!doc.isSample && !doc.receivedDate && effectiveDirection(doc) === 'INCOMING') {
+          doc.receivedDate = todayStr();
+          (doc.history ||= []).unshift({ revision: doc.revision, date: doc.receivedDate, actor: appData.settings.userName, action: 'Received', comments: 'Opened by recipient.' });
+          saveState();
+          syncDocToCloud(doc);
+        }
         document.getElementById('detail-forms')?.addEventListener('click', async () => {
           try {
             const [pdf] = await buildPackage(doc, getShareableFile(doc));
             downloadTextFile(pdf.name, pdf, 'application/pdf');
           } catch (_) { showToast('Could not create the PDF.'); }
         });
+        document.getElementById('detail-record-btn')?.addEventListener('click', () => showRecordModal(doc));
         document.getElementById('detail-share-wa')?.addEventListener('click', () => shareViaWhatsApp(doc));
         document.getElementById('detail-share-email')?.addEventListener('click', () => shareViaEmail(doc));
         document.getElementById('detail-share-native')?.addEventListener('click', () => shareViaNativeSheet(doc));
