@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en" class="h-full">
 <head>
@@ -191,13 +192,6 @@
         'Closed'
       ];
 
-      /**
-       * Ready-to-upload GitHub Actions workflow (.github/workflows/build-jk-docs-apk.yml).
-       * Designed specifically for phone-only users:
-       * You only upload `MainActivity.kt` and this single `.yml` file to GitHub.
-       * GitHub's cloud server scaffolds the Gradle Android project, compiles it,
-       * and outputs a ready-to-install `JK-DOCS.apk` for your Samsung Galaxy A54.
-       */
       const GITHUB_WORKFLOW_YAML = `name: Build JK-DOCS.apk
 
 on:
@@ -229,7 +223,6 @@ jobs:
           mkdir -p app/src/main/java/com/jkdocs/app
           mkdir -p app/src/main/res/values
 
-          # Move MainActivity.kt from repo root into Android package path
           if [ -f "MainActivity.kt" ]; then
             cp MainActivity.kt app/src/main/java/com/jkdocs/app/MainActivity.kt
           elif [ ! -f "app/src/main/java/com/jkdocs/app/MainActivity.kt" ]; then
@@ -450,7 +443,6 @@ jobs:
         }
       }
 
-      /** Safe copy helper compatible with mobile browsers & sandboxed iframes. */
       function copyTextSafe(text, successMsg) {
         try {
           const ta = document.createElement('textarea');
@@ -469,7 +461,6 @@ jobs:
         }
       }
 
-      /** Downloads a text/CSV/YAML file directly to the user's phone or browser. */
       function downloadTextFile(filename, content, mimeType) {
         try {
           const blob = new Blob([content], { type: mimeType });
@@ -535,7 +526,7 @@ jobs:
             userEmail: 'jkhalid@jk-docs.com',
             userRole: 'Document Controller',
             defaultDueDays: 7,
-            themeMode: 'SYSTEM', // SYSTEM | LIGHT | DARK
+            themeMode: 'SYSTEM',
             isSignedIn: true
           },
           numbering: {
@@ -543,7 +534,7 @@ jobs:
             incomingCode: 'IN',
             outgoingCode: 'OUT',
             separator: '-',
-            revisionStyle: 'TWO_DIGIT', // TWO_DIGIT | DECIMAL | ALPHA
+            revisionStyle: 'TWO_DIGIT',
             nextIncomingSeq: 4,
             nextOutgoingSeq: 5
           },
@@ -728,13 +719,13 @@ jobs:
 
       // Ephemeral UI navigation & filter state
       const ui = {
-        activeTab: 'HOME',             // HOME | INCOMING | OUTGOING | REGISTER
-        selectedDocId: null,           // non-null => Document Detail view
-        profileView: null,             // null | MENU | SETTINGS | CONTACTS | NUMBERING | GITHUB_APK
-        incomingFilter: 'ALL',         // ALL | ACTION_REQUIRED | REPLIED | OVERDUE
-        outgoingFilter: 'ALL',         // ALL | AWAITING_REPLY | REPLIED | CLOSED
+        activeTab: 'HOME',
+        selectedDocId: null,
+        profileView: null,
+        incomingFilter: 'ALL',
+        outgoingFilter: 'ALL',
         registerSearch: '',
-        registerDir: 'ALL',            // ALL | INCOMING | OUTGOING
+        registerDir: 'ALL',
         registerStatus: 'ALL',
         registerOverdueOnly: false
       };
@@ -1205,6 +1196,11 @@ jobs:
               `).join('')}
             </div>
           </div>
+
+          <!-- Delete Individual Document -->
+          <button id="detail-delete-btn" type="button" class="w-full py-3 rounded-2xl border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/40 text-red-600 dark:text-red-400 text-xs font-bold">
+            Delete This Document
+          </button>
         `;
       }
 
@@ -1242,7 +1238,7 @@ jobs:
             <button data-profile-nav="SETTINGS" type="button" class="w-full p-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition">
               <div>
                 <div class="text-sm font-bold">Settings</div>
-                <div class="text-xs text-slate-500">Profile details, default due days, light/dark theme</div>
+                <div class="text-xs text-slate-500">Profile details, clear demo data, light/dark theme</div>
               </div>
               <span class="text-slate-400 font-bold">&rsaquo;</span>
             </button>
@@ -1278,7 +1274,7 @@ jobs:
             <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h6a2 2 0 012 2v1"/></svg>
           </button>
 
-          <p class="text-center text-[11px] text-slate-400 pt-2">JK-DOCS Mobile Web App &bull; v1.0</p>
+          <p class="text-center text-[11px] text-slate-400 pt-2">JK-DOCS Mobile Web App &bull; v1.1</p>
         `;
       }
 
@@ -1313,9 +1309,16 @@ jobs:
             <button type="submit" class="w-full py-3 rounded-xl bg-brand-600 text-white font-bold text-sm shadow-sm">Save Settings</button>
           </form>
 
-          <button id="reset-demo-btn" type="button" class="w-full py-3 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200">
-            Reset Sample Data
-          </button>
+          <!-- Data Management -->
+          <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Data Management</div>
+            <button id="clear-all-btn" type="button" class="w-full py-3 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs font-bold text-red-600 dark:text-red-400">
+              Clear All Documents (Start Fresh)
+            </button>
+            <button id="reset-demo-btn" type="button" class="w-full py-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200">
+              Restore Sample Demo Data
+            </button>
+          </div>
         `;
       }
 
@@ -1404,7 +1407,6 @@ jobs:
             </p>
           </div>
 
-          <!-- 5 Easy Phone Steps -->
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-3 text-xs">
             <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Step-by-Step (Phone Browser)</div>
             <ol class="space-y-2.5 list-decimal list-inside text-slate-700 dark:text-slate-200 leading-relaxed">
@@ -1418,7 +1420,6 @@ jobs:
             </ol>
           </div>
 
-          <!-- Action Buttons: Copy & Download YAML -->
           <div class="grid grid-cols-2 gap-2.5">
             <button id="copy-gh-yaml-btn" type="button" class="py-3 px-3 rounded-xl bg-brand-600 text-white font-bold text-xs shadow-sm">
               Copy Workflow YAML
@@ -1428,16 +1429,9 @@ jobs:
             </button>
           </div>
 
-          <!-- Preview Box of the Workflow -->
           <div class="bg-slate-900 text-slate-100 rounded-2xl p-3.5 border border-slate-700">
             <div class="text-[11px] font-bold text-slate-400 mb-2">.github/workflows/build-jk-docs-apk.yml</div>
             <pre class="text-[10px] leading-relaxed overflow-x-auto max-h-64 whitespace-pre font-mono">${escapeHtml(GITHUB_WORKFLOW_YAML)}</pre>
-          </div>
-
-          <!-- Tip for Installing Web App on Home Screen -->
-          <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
-            <div class="font-bold">Bonus: Use this Web App like an App right now!</div>
-            <p class="text-slate-500 dark:text-slate-400">In Chrome on your Samsung Galaxy A54, tap the <strong>&#8942;</strong> menu (top-right) &rarr; <strong>Add to Home screen</strong> to launch JK-DOCS with one tap.</p>
           </div>
         `;
       }
@@ -1467,7 +1461,6 @@ jobs:
               <input id="nd-num" type="text" value="${escapeHtml(suggestedNum)}" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm uppercase font-bold" />
             </div>
 
-            <!-- File Picker -->
             <label class="block cursor-pointer rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-600 p-3 text-center hover:border-brand-500 transition">
               <div id="nd-file-label" class="text-xs font-bold text-brand-600 dark:text-brand-100">+ Tap to Attach File (PDF, Word, Excel, Image)</div>
               <input id="nd-file" type="file" class="hidden" />
@@ -1854,7 +1847,6 @@ jobs:
             </div>
           `);
         } else {
-          // Built-in transmittal preview sheet for sample documents
           openModal(`
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-extrabold truncate pr-2">${escapeHtml(doc.fileName)}</h3>
@@ -1916,7 +1908,6 @@ jobs:
         signInView.classList.add('hidden');
         mainApp.classList.remove('hidden');
 
-        // Topbar & Bottom Nav visibility
         const backBtn = document.getElementById('topbar-back');
         const brandIcon = document.getElementById('topbar-brand');
         const titleEl = document.getElementById('topbar-title');
@@ -1934,7 +1925,6 @@ jobs:
         profileBtn.classList.toggle('hidden', Boolean(ui.profileView));
         bottomNav.classList.toggle('hidden', isSubScreen);
 
-        // Update nav tab highlights & badges
         const actionCount = getActionRequiredDocs().length;
         const awaitCount = getAwaitingReplyDocs().length;
         const badgeIn = document.getElementById('badge-incoming');
@@ -1958,7 +1948,7 @@ jobs:
         if (ui.profileView) {
           const titles = {
             MENU: ['Profile & Account', 'JK-DOCS'],
-            SETTINGS: ['Settings', 'Profile & Preferences'],
+            SETTINGS: ['Settings', 'Profile & Data Management'],
             CONTACTS: ['Contacts', 'Recipients & Senders'],
             NUMBERING: ['Numbering Codes', 'Document & Revision Format'],
             GITHUB_APK: ['GitHub APK Builder', 'Compile JK-DOCS.apk on Phone']
@@ -1993,7 +1983,6 @@ jobs:
           }
         }
 
-        // Bind any document cards rendered on the screen
         document.querySelectorAll('[data-open-doc]').forEach(el => {
           el.addEventListener('click', () => {
             ui.selectedDocId = el.getAttribute('data-open-doc');
@@ -2121,6 +2110,22 @@ jobs:
         document.getElementById('detail-reply-btn')?.addEventListener('click', () => showIncomingReplyModal(doc));
         document.getElementById('detail-resubmit-btn')?.addEventListener('click', () => showResubmitModal(doc));
         document.getElementById('detail-close-btn')?.addEventListener('click', () => showCloseDocModal(doc));
+        document.getElementById('detail-delete-btn')?.addEventListener('click', () => {
+          showConfirmModal(
+            `Delete ${doc.docNumber}?`,
+            'This will permanently remove this document and its history from your device.',
+            'Delete',
+            true,
+            () => {
+              appData.documents = appData.documents.filter(d => d.id !== doc.id);
+              sessionFiles.delete(doc.id);
+              ui.selectedDocId = null;
+              saveState();
+              render();
+              showToast(`Deleted ${doc.docNumber}`);
+            }
+          );
+        });
       }
 
       function bindProfileEvents() {
@@ -2161,20 +2166,46 @@ jobs:
           showToast('Settings saved.');
         });
 
+        // Clear all documents (start completely fresh)
+        document.getElementById('clear-all-btn')?.addEventListener('click', () => {
+          showConfirmModal(
+            'Clear All Documents?',
+            'This removes all sample and existing documents and resets your numbering sequences back to 0001. Your profile settings and contacts will be kept.',
+            'Clear All',
+            true,
+            () => {
+              appData.documents = [];
+              appData.numbering.nextIncomingSeq = 1;
+              appData.numbering.nextOutgoingSeq = 1;
+              sessionFiles.clear();
+              ui.selectedDocId = null;
+              ui.profileView = null;
+              ui.activeTab = 'HOME';
+              saveState();
+              render();
+              showToast('All documents cleared! Starting fresh at 0001.');
+            }
+          );
+        });
+
+        // Restore sample demo data
         document.getElementById('reset-demo-btn')?.addEventListener('click', () => {
           showConfirmModal(
-            'Reset Sample Data?',
-            'This restores the starter Incoming/Outgoing documents, contacts, and numbering codes.',
-            'Reset',
+            'Restore Sample Demo Data?',
+            'This loads the starter Incoming/Outgoing demo documents, contacts, and numbering codes.',
+            'Restore',
             false,
             () => {
               const keepSettings = appData.settings;
               appData = defaultState();
               appData.settings = keepSettings;
               sessionFiles.clear();
+              ui.selectedDocId = null;
+              ui.profileView = null;
+              ui.activeTab = 'HOME';
               saveState();
               render();
-              showToast('Demo data restored.');
+              showToast('Sample demo data restored.');
             }
           );
         });
