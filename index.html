@@ -39,6 +39,7 @@
       }
     };
   </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
 </head>
 <body class="h-full bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased selection:bg-brand-100 selection:text-brand-700 overflow-x-hidden">
 
@@ -557,6 +558,52 @@ jobs:
         });
       }
 
+      function guessMimeType(fileName, fallbackType) {
+        if (fallbackType) return fallbackType;
+        const lower = String(fileName || '').toLowerCase();
+        if (lower.endsWith('.pdf')) return 'application/pdf';
+        if (lower.endsWith('.png')) return 'image/png';
+        if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+        if (lower.endsWith('.webp')) return 'image/webp';
+        if (lower.endsWith('.txt')) return 'text/plain';
+        if (lower.endsWith('.csv')) return 'text/csv';
+        if (lower.endsWith('.doc')) return 'application/msword';
+        if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+        if (lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        return 'application/octet-stream';
+      }
+
+      function dataUrlToFile(dataUrl, fileName, fallbackType) {
+        try {
+          if (!dataUrl || !dataUrl.includes(',')) return null;
+          const parts = dataUrl.split(',');
+          const mimeMatch = parts[0].match(/:(.*?);/);
+          const mime = (mimeMatch && mimeMatch[1]) || guessMimeType(fileName, fallbackType);
+          const binary = atob(parts[1]);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+          return new File([bytes], fileName || 'JK-DOCS_Attachment', { type: mime });
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function getShareableFile(doc) {
+        const live = sessionFiles.get(doc.id);
+        if (live && live.file) {
+          const mime = guessMimeType(live.file.name || doc.fileName, live.file.type);
+          if (live.file.type === mime) return live.file;
+          return new File([live.file], live.file.name || doc.fileName, { type: mime });
+        }
+        if (doc.fileDataUrl) {
+          return dataUrlToFile(doc.fileDataUrl, doc.fileName, doc.fileType);
+        }
+        return null;
+      }
+
       // ======================================================================
       // 2B. OUTSIDE-APP DELIVERY (WHATSAPP, EMAIL, NATIVE ANDROID SHARE SHEET)
       // ======================================================================
@@ -596,26 +643,112 @@ jobs:
         window.location.href = mailto;
       }
 
+      // Details travel INSIDE the file, because WhatsApp drops captions on documents
+      const packageCache = new Map();
+
+      function drawCoverPages(text) {
+        const W = 1240, H = 1754, M = 90, pages = [];
+        let ctx, y;
+        const newPage = () => {
+          const c = document.createElement('canvas');
+          c.width = W; c.height = H;
+          ctx = c.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+          ctx.fillStyle = '#0F4C81'; ctx.fillRect(0, 0, W, 150);
+          ctx.fillStyle = '#fff'; ctx.font = 'bold 48px sans-serif';
+          ctx.fillText('DOCUMENT TRANSMITTAL', M, 95);
+          ctx.fillStyle = '#111'; ctx.font = '30px sans-serif';
+          y = 230;
+          pages.push(c);
+        };
+        const put = (line) => {
+          if (y > H - M) newPage();
+          ctx.fillText(line, M, y, W - 2 * M);
+          y += 46;
+        };
+        newPage();
+        text.split('\n').forEach(para => {
+          let line = '';
+          para.split(' ').forEach(word => {
+            const next = line ? line + ' ' + word : word;
+            if (line && ctx.measureText(next).width > W - 2 * M) { put(line); line = word; }
+            else line = next;
+          });
+          put(line);
+          y += 10;
+        });
+        return pages;
+      }
+
+      async function buildPackage(doc, file) {
+        const { PDFDocument } = window.PDFLib;
+        const out = await PDFDocument.create();
+        const addImage = async (canvas, margin) => {
+          const img = await out.embedJpg(canvas.toDataURL('image/jpeg', 0.9));
+          const s = img.scaleToFit(595 - margin * 2, 842 - margin * 2);
+          out.addPage([595, 842]).drawImage(img, { x: (595 - s.width) / 2, y: (842 - s.height) / 2, width: s.width, height: s.height });
+        };
+        for (const c of drawCoverPages(buildTransmittalShareText(doc))) await addImage(c, 0);
+
+        const type = guessMimeType(file.name, file.type);
+        let merged = false;
+        if (type === 'application/pdf') {
+          const src = await PDFDocument.load(await file.arrayBuffer());
+          (await out.copyPages(src, src.getPageIndices())).forEach(p => out.addPage(p));
+          merged = true;
+        } else if (type.startsWith('image/')) {
+          const bmp = await createImageBitmap(file);
+          const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+          const c = document.createElement('canvas');
+          c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+          const cx = c.getContext('2d');
+          cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+          cx.drawImage(bmp, 0, 0, c.width, c.height);
+          await addImage(c, 20);
+          merged = true;
+        }
+        const base = `${doc.docNumber}_Rev${doc.revision}`.replace(/[^\w.-]+/g, '_');
+        const pdf = new File([await out.save()], `${base}${merged ? '' : '_Transmittal'}.pdf`, { type: 'application/pdf' });
+        return merged ? [pdf] : [pdf, file];
+      }
+
       async function shareViaNativeSheet(doc) {
         const text = buildTransmittalShareText(doc);
         const title = `${doc.docNumber} - ${doc.title}`;
-        const live = sessionFiles.get(doc.id);
+        const file = getShareableFile(doc);
 
-        if (navigator.share) {
-          try {
-            if (live && live.file && navigator.canShare && navigator.canShare({ files: [live.file] })) {
-              await navigator.share({ title, text, files: [live.file] });
-              showToast('Shared document & file!');
-              return;
+        if (!navigator.share) {
+          copyTextSafe(text, 'Sharing not supported here. Details copied.');
+          return;
+        }
+        if (file && !/\.(pdf|jpe?g|png|gif|webp|bmp|txt|csv|mp3|mp4)$/i.test(file.name)) {
+          showToast('The browser cannot share this file type (e.g. Word/Excel). Save it as PDF and attach again.');
+          return;
+        }
+
+        let files = null;
+        if (file) {
+          const key = [doc.id, file.name, file.size, text].join('|');
+          files = packageCache.get(key);
+          if (!files) {
+            showToast('Preparing file...');
+            try {
+              files = await buildPackage(doc, file);
+              packageCache.set(key, files);
+            } catch (_) {
+              files = [file];
+              showToast('Could not add details to this file. Use Copy and send them separately.');
             }
-            await navigator.share({ title, text });
-            showToast('Shared transmittal!');
-            return;
-          } catch (err) {
-            if (err && err.name === 'AbortError') return;
           }
         }
-        copyTextSafe(text, 'Transmittal copied! Paste into WhatsApp or Email.');
+
+        try {
+          await navigator.share(files ? { title, text, files } : { title, text });
+          if (!files && doc.fileName) showToast('Details only. Re-attach the file to include it.');
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          showToast(err && err.name === 'NotAllowedError' ? 'File is ready. Tap Send again.' : 'Sharing failed. Please try again.');
+        }
       }
 
       // ======================================================================
@@ -1412,20 +1545,24 @@ jobs:
           <!-- Outside-App Delivery Bar -->
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
             <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Deliver Outside App</div>
-            <div class="grid grid-cols-2 gap-2">
-              <button id="detail-share-wa" type="button" class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
-                WhatsApp
+            <button id="detail-share-native" type="button" class="w-full py-3 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+              ${(sessionFiles.has(doc.id) || hasCloudFile) ? 'Send File + Details (WhatsApp / Gmail)' : 'Share via Android Apps'}
+            </button>
+            <div class="grid grid-cols-3 gap-2">
+              <button id="detail-share-wa" type="button" class="py-2 px-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-bold">
+                WhatsApp Text
               </button>
-              <button id="detail-share-email" type="button" class="py-2.5 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm">
-                Email Recipient
+              <button id="detail-share-email" type="button" class="py-2 px-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-bold">
+                Email Text
               </button>
-              <button id="detail-share-native" type="button" class="py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold">
-                Share File / App
-              </button>
-              <button id="detail-share-copy" type="button" class="py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">
-                Copy Summary
+              <button id="detail-share-copy" type="button" class="py-2 px-2 rounded-xl border border-slate-300 dark:border-slate-600 text-[11px] font-bold">
+                Copy
               </button>
             </div>
+            ${doc.fileName && !(sessionFiles.has(doc.id) || hasCloudFile)
+              ? `<p class="text-[11px] text-amber-600 dark:text-amber-400">Note: Tap "Replace File from Device" below to attach the actual file before sharing.</p>`
+              : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Tip: PDFs and photos are sent as one PDF with the transmittal details on the first page.</p>`
+            }
           </div>
 
           <!-- Attached File Card -->
@@ -1971,6 +2108,7 @@ jobs:
       }
 
       function showDeliverySheetModal(doc) {
+        const hasRealFile = Boolean(getShareableFile(doc));
         openModal(`
           <div class="flex items-center justify-between">
             <h3 class="text-base font-extrabold text-emerald-700 dark:text-emerald-400">Document Recorded!</h3>
@@ -1980,18 +2118,22 @@ jobs:
             <strong>${escapeHtml(doc.docNumber)}</strong> (${escapeHtml(doc.title)}) ${cloud.connected
               ? `was synced <strong>in-app</strong> to <strong>${escapeHtml(doc.recipientEmail || doc.recipient)}</strong>.`
               : `is saved in your Outgoing list.`}
-            Deliver it <strong>outside the app</strong> right now:
+            ${hasRealFile
+              ? `Tap the green button to send <strong>${escapeHtml(doc.fileName)}</strong>. PDFs and photos are sent as one PDF with the details on the first page.`
+              : `Deliver it <strong>outside the app</strong> right now:`}
           </p>
           <div class="grid grid-cols-1 gap-2">
-            <button id="deliv-wa" type="button" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
-              Send via WhatsApp
+            <button id="deliv-native" type="button" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+              ${hasRealFile ? 'Send File + Details (WhatsApp / Gmail)' : 'Share via Android Apps'}
             </button>
-            <button id="deliv-email" type="button" class="w-full py-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm">
-              Send via Email ${doc.recipientEmail ? `(${escapeHtml(doc.recipientEmail)})` : ''}
-            </button>
-            <button id="deliv-native" type="button" class="w-full py-3 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold">
-              Share File &amp; Details (Android Share Sheet)
-            </button>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="deliv-wa" type="button" class="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold">
+                WhatsApp (Text Only)
+              </button>
+              <button id="deliv-email" type="button" class="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold">
+                Email (Text Only)
+              </button>
+            </div>
             <button type="button" data-close-modal class="w-full py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">
               Done
             </button>
