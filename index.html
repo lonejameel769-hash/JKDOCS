@@ -680,6 +680,102 @@ jobs:
         return pages;
       }
 
+      // ---------- SHORT TRANSMITTAL + SUBMITTAL FORMS ----------
+      const FC = 'mt-1 mb-2 w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm font-normal';
+      const fIn = (k, label, v) => `<label class="block text-xs font-semibold">${label}<input data-f="${k}" value="${escapeHtml(v || '')}" class="${FC}" /></label>`;
+      const fSel = (k, label, opts) => `<label class="block text-xs font-semibold">${label}<select data-f="${k}" class="${FC}">${opts.map(o => `<option>${o}</option>`).join('')}</select></label>`;
+
+      function submittalFields(type) {
+        const disc = fSel('discipline', 'Discipline', ['Civil', 'Architectural', 'Structural', 'Mechanical', 'Electrical', 'Other']);
+        return type === 'Material Submittal'
+          ? disc + fIn('description', 'Material Description') + fIn('maker', 'Manufacturer') + fIn('supplier', 'Supplier')
+          : disc + fSel('subType', 'Document Type', ['Shop Drawing', 'Method Statement', 'Material', 'ITP', 'Report', 'Calculation', 'As-Built', 'Other']);
+      }
+
+      const transmittalFields = () => '<div class="text-sm font-extrabold">Transmittal Form</div>' +
+        fIn('transNo', 'Transmittal No. (blank = automatic)') + fIn('from', 'From', appData.settings.userName) + fIn('subject', 'Subject (blank = title)');
+
+      const formFieldsHtml = () => '<div class="text-sm font-extrabold pt-2">Submittal Form</div>' +
+        fSel('formType', 'Which form?', ['Document Submittal', 'Material Submittal']) +
+        `<div id="nd-sub">${submittalFields('Document Submittal')}</div>`;
+
+      function readFormFields() {
+        const f = {};
+        document.querySelectorAll('#newdoc-form [data-f]').forEach(el => { f[el.dataset.f] = el.value.trim(); });
+        return f;
+      }
+
+      function drawForm(heading, sections) {
+        const c = document.createElement('canvas');
+        c.width = 1240; c.height = 1754;
+        const x = c.getContext('2d');
+        x.fillStyle = '#fff'; x.fillRect(0, 0, 1240, 1754);
+        x.fillStyle = '#1F4E79'; x.font = 'bold 44px sans-serif'; x.textAlign = 'center';
+        x.fillText(heading, 620, 120);
+        x.textAlign = 'left'; x.strokeStyle = '#999';
+        let y = 180;
+        sections.forEach(([name, rows]) => {
+          x.fillStyle = '#1F4E79'; x.fillRect(70, y, 1100, 56);
+          x.fillStyle = '#fff'; x.font = 'bold 26px sans-serif'; x.fillText(name, 86, y + 37);
+          y += 56;
+          rows.forEach(row => {
+            const w = 1100 / row.length;
+            row.forEach(([label, value], i) => {
+              const left = 70 + i * w;
+              x.strokeRect(left, y, w, 140);
+              x.fillStyle = '#111'; x.font = 'bold 23px sans-serif'; x.fillText(label + ':', left + 16, y + 36);
+              x.font = '28px sans-serif';
+              let line = '', ly = y + 80;
+              String(value || '').split(/\s+/).forEach(word => {
+                const next = line ? line + ' ' + word : word;
+                if (line && ly < y + 115 && x.measureText(next).width > w - 32) { x.fillText(line, left + 16, ly, w - 32); line = word; ly += 38; }
+                else line = next;
+              });
+              x.fillText(line, left + 16, ly, w - 32);
+            });
+            y += 140;
+          });
+          y += 36;
+        });
+        return c;
+      }
+
+      async function addFormPages(out, doc) {
+        const f = doc.form, mat = f.formType === 'Material Submittal';
+        const done = doc.replyDate;
+        const options = ['Approved', 'Approved as Noted', 'Revise & Resubmit', 'Rejected'].concat(mat ? [] : ['Noted']);
+        const chosen = { 'Approved with Comments': 'Approved as Noted', 'Revise and Resubmit': 'Revise & Resubmit' }[doc.status] || doc.status;
+        const status = options.map(o => `${done && o === chosen ? '☒' : '☐'} ${o}`).join('   ');
+        const pages = [
+          drawForm('DOCUMENT TRANSMITTAL', [
+            ['TRANSMITTAL DETAILS', [
+              [['Transmittal No.', f.transNo || `TR-${doc.docNumber}`], ['Date', doc.sentDate]],
+              [['To', doc.recipient], ['From', f.from || doc.sender]],
+              [['Subject', f.subject || doc.title]]]],
+            ['TRANSMISSION DETAILS', [
+              [['Document Number', doc.docNumber]],
+              [['Title', doc.title], ['Revision', doc.revision]],
+              [['Purpose', doc.reason]]]]
+          ]),
+          drawForm(mat ? 'MATERIAL SUBMITTAL FORM' : 'DOCUMENT SUBMITTAL FORM', [
+            ['SUBMITTAL DETAILS', [
+              [[mat ? 'Material Title' : 'Title', doc.title], ['Document No.', doc.docNumber]],
+              [['Revision', doc.revision], ['Date', doc.sentDate]],
+              ...(mat
+                ? [[['Discipline', f.discipline], ['Submitted For', doc.reason]], [['Material Description', f.description]], [['Manufacturer', f.maker], ['Supplier', f.supplier]]]
+                : [[['Discipline', f.discipline], ['Document Type', f.subType], ['Submitted For', doc.reason]]])]],
+            ['REVIEW SECTION', [
+              [['Review Status', status]],
+              [['Reviewer Name', ''], ['Signature', '']],
+              [['Date Received', ''], ['Date Returned', done]]]]
+          ])
+        ];
+        for (const c of pages) {
+          const img = await out.embedJpg(c.toDataURL('image/jpeg', 0.92));
+          out.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 });
+        }
+      }
+
       async function buildPackage(doc, file) {
         const { PDFDocument } = window.PDFLib;
         const out = await PDFDocument.create();
@@ -688,10 +784,11 @@ jobs:
           const s = img.scaleToFit(595 - margin * 2, 842 - margin * 2);
           out.addPage([595, 842]).drawImage(img, { x: (595 - s.width) / 2, y: (842 - s.height) / 2, width: s.width, height: s.height });
         };
-        for (const c of drawCoverPages(buildTransmittalShareText(doc))) await addImage(c, 0);
+        if (doc.form) await addFormPages(out, doc);
+        else for (const c of drawCoverPages(buildTransmittalShareText(doc))) await addImage(c, 0);
 
-        const type = guessMimeType(file.name, file.type);
-        let merged = false;
+        const type = file ? guessMimeType(file.name, file.type) : '';
+        let merged = !file;
         if (type === 'application/pdf') {
           const src = await PDFDocument.load(await file.arrayBuffer());
           (await out.copyPages(src, src.getPageIndices())).forEach(p => out.addPage(p));
@@ -712,10 +809,23 @@ jobs:
         return merged ? [pdf] : [pdf, file];
       }
 
+      function buildCoverMessage(doc, hasFile) {
+        const ref = `${doc.docNumber} Rev ${doc.revision} – ${doc.title}`;
+        const intro = hasFile ? 'Please find attached' : 'Please note';
+        let to = doc.recipient;
+        let body = `${intro} ${ref}, sent ${String(doc.reason || 'for information').toLowerCase()}.`;
+        if (doc.reason !== 'For Information' && doc.status === 'Awaiting Reply' && doc.dueDate) body += ` Kindly reply by ${doc.dueDate}.`;
+        if (effectiveDirection(doc) === 'INCOMING') {
+          to = doc.replyDate ? doc.sender : '';
+          body = doc.replyDate ? `${intro} our response to ${ref}. Status: ${doc.status}.` : `${intro} ${ref} for your reference.`;
+        }
+        return `Dear ${to || 'Sir/Madam'},\n\n${body}\n\nRegards,\n${appData.settings.userName}`;
+      }
+
       async function shareViaNativeSheet(doc) {
-        const text = buildTransmittalShareText(doc);
         const title = `${doc.docNumber} - ${doc.title}`;
         const file = getShareableFile(doc);
+        const text = buildCoverMessage(doc, Boolean(file || doc.form));
 
         if (!navigator.share) {
           copyTextSafe(text, 'Sharing not supported here. Details copied.');
@@ -726,17 +836,18 @@ jobs:
           return;
         }
 
+        if (file || doc.form) copyTextSafe(text, 'Cover message copied. For WhatsApp, paste it in the caption.');
+
         let files = null;
-        if (file) {
-          const key = [doc.id, file.name, file.size, text].join('|');
+        if (file || doc.form) {
+          const key = [doc.id, file?.name, file?.size, JSON.stringify(doc.form), buildTransmittalShareText(doc)].join('|');
           files = packageCache.get(key);
           if (!files) {
-            showToast('Preparing file...');
             try {
               files = await buildPackage(doc, file);
               packageCache.set(key, files);
             } catch (_) {
-              files = [file];
+              files = file ? [file] : null;
               showToast('Could not add details to this file. Use Copy and send them separately.');
             }
           }
@@ -744,7 +855,7 @@ jobs:
 
         try {
           await navigator.share(files ? { title, text, files } : { title, text });
-          if (!files && doc.fileName) showToast('Details only. Re-attach the file to include it.');
+          if (!files && doc.fileName) showToast('Message only. Re-attach the file to include it.');
         } catch (err) {
           if (err && err.name === 'AbortError') return;
           showToast(err && err.name === 'NotAllowedError' ? 'File is ready. Tap Send again.' : 'Sharing failed. Please try again.');
@@ -1545,6 +1656,7 @@ jobs:
           <!-- Outside-App Delivery Bar -->
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
             <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Deliver Outside App</div>
+            ${doc.form ? '<button id="detail-forms" type="button" class="w-full py-3 rounded-xl bg-brand-600 text-white text-xs font-bold">Download Transmittal + Form PDF</button>' : ''}
             <button id="detail-share-native" type="button" class="w-full py-3 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
               ${(sessionFiles.has(doc.id) || hasCloudFile) ? 'Send File + Details (WhatsApp / Gmail)' : 'Share via Android Apps'}
             </button>
@@ -1561,7 +1673,7 @@ jobs:
             </div>
             ${doc.fileName && !(sessionFiles.has(doc.id) || hasCloudFile)
               ? `<p class="text-[11px] text-amber-600 dark:text-amber-400">Note: Tap "Replace File from Device" below to attach the actual file before sharing.</p>`
-              : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Tip: PDFs and photos are sent as one PDF with the transmittal details on the first page.</p>`
+              : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Tip: PDFs and photos are sent as one PDF with the transmittal details on the first page. A short cover message is copied for WhatsApp.</p>`
             }
           </div>
 
@@ -1947,6 +2059,7 @@ jobs:
           <div id="newdoc-err" class="hidden text-xs font-semibold text-red-600 bg-red-50 dark:bg-red-950/50 rounded-xl p-2.5"></div>
 
           <form id="newdoc-form" class="space-y-3">
+            ${transmittalFields()}
             <div>
               <label class="block text-xs font-semibold mb-1">Document Number</label>
               <input id="nd-num" type="text" value="${escapeHtml(suggestedNum)}" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm uppercase font-bold" />
@@ -1963,7 +2076,7 @@ jobs:
             </div>
 
             <div>
-              <label class="block text-xs font-semibold mb-1">Reason</label>
+              <label class="block text-xs font-semibold mb-1">Purpose / Submitted For</label>
               <select id="nd-reason" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm">
                 ${REASONS.map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('')}
               </select>
@@ -2000,6 +2113,8 @@ jobs:
               <textarea id="nd-notes" rows="2" placeholder="Optional remarks..." class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm"></textarea>
             </div>
 
+            ${formFieldsHtml()}
+
             <div class="grid grid-cols-2 gap-2 pt-1">
               <button type="button" data-close-modal class="py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold">Cancel</button>
               <button type="submit" class="py-2.5 rounded-xl bg-brand-600 text-white text-xs font-bold shadow-sm">Send Document</button>
@@ -2017,6 +2132,10 @@ jobs:
             }
           });
         }
+
+        document.querySelector('[data-f="formType"]').addEventListener('change', (e) => {
+          document.getElementById('nd-sub').innerHTML = submittalFields(e.target.value, appData.documents.find(d => d.form)?.form || {});
+        });
 
         document.getElementById('nd-file').addEventListener('change', (e) => {
           const f = e.target.files && e.target.files[0];
@@ -2084,6 +2203,7 @@ jobs:
             replyDate: '',
             replyComments: '',
             coverNotes,
+            form: readFormFields(),
             fileName: pendingFileObj ? pendingFileObj.name : '',
             fileType,
             fileDataUrl,
@@ -2108,7 +2228,7 @@ jobs:
       }
 
       function showDeliverySheetModal(doc) {
-        const hasRealFile = Boolean(getShareableFile(doc));
+        const hasRealFile = Boolean(getShareableFile(doc) || doc.form);
         openModal(`
           <div class="flex items-center justify-between">
             <h3 class="text-base font-extrabold text-emerald-700 dark:text-emerald-400">Document Recorded!</h3>
@@ -2119,7 +2239,7 @@ jobs:
               ? `was synced <strong>in-app</strong> to <strong>${escapeHtml(doc.recipientEmail || doc.recipient)}</strong>.`
               : `is saved in your Outgoing list.`}
             ${hasRealFile
-              ? `Tap the green button to send <strong>${escapeHtml(doc.fileName)}</strong>. PDFs and photos are sent as one PDF with the details on the first page.`
+              ? `Tap the green button to send <strong>${escapeHtml(doc.fileName || 'the submittal PDF')}</strong>. PDFs and photos are sent as one PDF with the details on the first page.`
               : `Deliver it <strong>outside the app</strong> right now:`}
           </p>
           <div class="grid grid-cols-1 gap-2">
@@ -2620,6 +2740,12 @@ jobs:
       }
 
       function bindDetailEvents(doc) {
+        document.getElementById('detail-forms')?.addEventListener('click', async () => {
+          try {
+            const [pdf] = await buildPackage(doc, getShareableFile(doc));
+            downloadTextFile(pdf.name, pdf, 'application/pdf');
+          } catch (_) { showToast('Could not create the PDF.'); }
+        });
         document.getElementById('detail-share-wa')?.addEventListener('click', () => shareViaWhatsApp(doc));
         document.getElementById('detail-share-email')?.addEventListener('click', () => shareViaEmail(doc));
         document.getElementById('detail-share-native')?.addEventListener('click', () => shareViaNativeSheet(doc));
