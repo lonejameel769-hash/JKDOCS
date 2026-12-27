@@ -726,6 +726,7 @@ jobs:
               const left = 70 + i * w;
               x.strokeRect(left, y, w, 140);
               x.fillStyle = '#111'; x.font = 'bold 23px sans-serif'; x.fillText(label + ':', left + 16, y + 36);
+              if (value instanceof HTMLImageElement) { x.drawImage(value, left + 16, y + 45, 270, 90); return; }
               x.font = '28px sans-serif';
               let line = '', ly = y + 80;
               String(value || '').split(/\s+/).forEach(word => {
@@ -745,6 +746,8 @@ jobs:
       async function addFormPages(out, doc) {
         const f = doc.form, mat = f.formType === 'Material Submittal';
         const done = doc.replyDate;
+        let sig = '';
+        if (done && doc.signature) { sig = new Image(); sig.src = doc.signature; await sig.decode(); }
         const options = ['Approved', 'Approved as Noted', 'Revise & Resubmit', 'Rejected'].concat(mat ? [] : ['Noted']);
         const chosen = { 'Approved with Comments': 'Approved as Noted', 'Revise and Resubmit': 'Revise & Resubmit' }[doc.status] || doc.status;
         const status = options.map(o => `${done && o === chosen ? '☒' : '☐'} ${o}`).join('   ');
@@ -768,7 +771,8 @@ jobs:
                 : [[['Discipline', f.discipline], ['Document Type', f.subType], ['Submitted For', doc.reason]]])]],
             ['REVIEW SECTION', [
               [['Review Status', status]],
-              [['Reviewer Name', doc.reviewerName], ['Signature', '']],
+              ...(done ? [[['Comments', doc.replyComments]]] : []),
+              [['Reviewer Name', doc.reviewerName], ['Signature', sig]],
               [['Date Received', doc.receivedDate], ['Date Returned', done]]]]
           ])
         ];
@@ -784,13 +788,13 @@ jobs:
         const r = ((page.getRotation().angle % 360) + 360) % 360;
         const { x, y, width, height } = page.getCropBox();
         const shown = r % 180 ? height : width;
-        const w = Math.min(shown - 20, Math.max(420, shown * 0.4)), h = w * 0.11, S = h + 10;
+        const w = Math.min(shown - 20, Math.max(420, shown * 0.4)), signed = Boolean(doc.replyDate && doc.signature), H = signed ? 374 : 154, h = w * H / 1400, S = h + 10;
         const box = [x - (r === 90 ? S : 0), y - (r === 180 ? S : 0), width + (r % 180 ? S : 0), height + (r % 180 ? 0 : S)];
         page.setMediaBox(...box); page.setCropBox(...box);
         const [sx, sy, sw, sh] = { 0: [x, y + height, width, S], 90: [x - S, y, S, height], 180: [x, y - S, width, S], 270: [x + width, y, S, height] }[r];
         page.drawRectangle({ x: sx, y: sy, width: sw, height: sh, color: rgb(1, 1, 1) });
         const c = document.createElement('canvas');
-        c.width = 1400; c.height = 154;
+        c.width = 1400; c.height = H;
         const g = c.getContext('2d');
         g.strokeStyle = g.fillStyle = '#1F4E79'; g.lineWidth = 4; g.strokeRect(2, 2, 1396, 150);
         g.font = 'bold 40px sans-serif';
@@ -798,6 +802,16 @@ jobs:
         g.fillText(`Document No.: ${doc.docNumber}`, 720, 60, 660);
         g.fillText(`Revision: ${doc.revision}`, 20, 125, 660);
         g.fillText(`Date: ${doc.sentDate}`, 720, 125, 660);
+        if (signed) {
+          const sig = new Image(); sig.src = doc.signature; await sig.decode();
+          g.strokeStyle = g.fillStyle = /^(Approved|Noted)/.test(doc.status) ? '#15803d' : '#b91c1c';
+          g.strokeRect(2, 164, 1396, 208);
+          g.font = 'bold 56px sans-serif'; g.fillText(doc.status.toUpperCase(), 20, 232, 820);
+          g.font = 'bold 36px sans-serif';
+          g.fillText(`Reviewed by: ${doc.reviewerName}`, 20, 295, 820);
+          g.fillText(`Date: ${doc.replyDate}`, 20, 348, 820);
+          g.drawImage(sig, 860, 180, 525, 175);
+        }
         const [ax, ay] = { 0: [x + 10, y + height + 5], 90: [x - 5, y + 10], 180: [x + width - 10, y - 5], 270: [x + width + 5, y + height - 10] }[r];
         page.drawImage(await out.embedPng(c.toDataURL()), { x: ax, y: ay, width: w, height: h, rotate: degrees(r) });
       }
@@ -868,7 +882,7 @@ jobs:
 
         let files = null;
         if (file || doc.form) {
-          const key = [doc.id, file?.name, file?.size, JSON.stringify(doc.form), doc.receivedDate, doc.reviewerName, buildTransmittalShareText(doc)].join('|');
+          const key = [doc.id, file?.name, file?.size, JSON.stringify(doc.form), doc.receivedDate, doc.reviewerName, doc.signature, buildTransmittalShareText(doc)].join('|');
           files = packageCache.get(key);
           if (!files) {
             try {
@@ -963,8 +977,8 @@ jobs:
               const ids = new Set(cloudDocs.map(d => d.id));
               const known = new Map(appData.documents.map(d => [d.id, d]));
               appData.documents = [...appData.documents.filter(d => !ids.has(d.id) && (d.isSample ? !cloudDocs.length : !d.synced)), ...cloudDocs];
-              setTimeout(() => cloudDocs.filter(isIncomingForMe).forEach(d => {
-                if (!known.has(d.id)) showToast(`New document received: ${d.docNumber}`);
+              setTimeout(() => cloudDocs.filter(d => isIncomingForMe(d) || d.replyDate).forEach(d => {
+                if (!known.has(d.id) && isIncomingForMe(d)) showToast(`New document received: ${d.docNumber}`);
                 fetchCloudFile(d);
               }), 0);
               cloudDocs.forEach(d => {
@@ -1486,6 +1500,7 @@ jobs:
         `);
         const el = (k) => document.querySelector(`[data-f="${k}"]`);
         if (doc.replyDate) el('rsStatus').value = doc.status;
+        if (doc.signature) ['rsStatus', 'rsName', 'rsNote'].forEach(k => { el(k).disabled = true; });
         document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
         document.getElementById('rs-save').addEventListener('click', () => {
           doc.status = el('rsStatus').value || doc.status;
@@ -2377,6 +2392,42 @@ jobs:
         document.getElementById('deliv-native').addEventListener('click', () => shareViaNativeSheet(doc));
       }
 
+      function setupSigning(doc) {
+        document.getElementById('submit-reply-btn').insertAdjacentHTML('beforebegin', `
+          <button type="button" id="rv-open" class="w-full py-3 rounded-xl border-2 border-brand-600 text-brand-600 dark:text-brand-100 text-xs font-bold">1. Open Transmittal + Document</button>
+          ${fIn('rvName', 'Reviewer Name', appData.settings.userName)}
+          <div class="flex justify-between text-xs font-semibold"><span>2. Sign here</span><button type="button" id="rv-clear" class="text-red-600">Clear</button></div>
+          <canvas id="rv-sign" width="600" height="200" style="touch-action:none" class="w-full rounded-xl border border-slate-300 bg-white"></canvas>
+          <p id="rv-err" class="text-xs font-semibold text-red-600"></p>`);
+        const pad = document.getElementById('rv-sign'), g = pad.getContext('2d');
+        const nameEl = document.querySelector('[data-f="rvName"]'), err = document.getElementById('rv-err');
+        let opened = false, signed = false, drawing = false;
+        g.lineWidth = 4; g.lineCap = 'round'; g.strokeStyle = '#0a2a66';
+        const at = (e) => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * 600 / r.width, (e.clientY - r.top) * 200 / r.height]; };
+        pad.onpointerdown = (e) => { drawing = true; pad.setPointerCapture(e.pointerId); g.beginPath(); g.moveTo(...at(e)); };
+        pad.onpointermove = (e) => { if (drawing) { g.lineTo(...at(e)); g.stroke(); signed = true; } };
+        pad.onpointerup = pad.onpointercancel = () => { drawing = false; };
+        document.getElementById('rv-clear').onclick = () => { g.clearRect(0, 0, 600, 200); signed = false; };
+        document.getElementById('rv-open').onclick = async () => {
+          const file = getShareableFile(doc);
+          if (doc.fileName && !file) { err.textContent = 'The attachment has not downloaded yet.'; return; }
+          try {
+            const [pdf, extra] = await buildPackage(doc, file);
+            downloadTextFile(pdf.name, pdf, 'application/pdf');
+            if (extra) downloadTextFile(extra.name, extra, extra.type);
+            opened = true; err.textContent = '';
+          } catch (_) { err.textContent = 'Could not create the PDF.'; }
+        };
+        return {
+          ready() {
+            err.textContent = !opened ? 'Open the transmittal and document first.' : !nameEl.value.trim() ? 'Enter your name.' : !signed ? 'Please sign before sending.' : '';
+            return !err.textContent;
+          },
+          name: () => nameEl.value.trim(),
+          image: () => pad.toDataURL('image/png')
+        };
+      }
+
       function showIncomingReplyModal(doc) {
         let selectedStatus = REPLY_OPTIONS[0];
         openModal(`
@@ -2405,6 +2456,7 @@ jobs:
         `);
 
         document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
+        const sign = setupSigning(doc);
         document.querySelectorAll('[data-reply-opt]').forEach(btn => {
           btn.addEventListener('click', () => {
             selectedStatus = btn.getAttribute('data-reply-opt');
@@ -2420,6 +2472,7 @@ jobs:
         });
 
         document.getElementById('submit-reply-btn').addEventListener('click', () => {
+          if (!sign.ready()) return;
           const comments = document.getElementById('reply-comments').value.trim();
           const needsComment = ['Approved with Comments', 'Revise and Resubmit', 'Rejected'].includes(selectedStatus);
           if (needsComment && !comments) {
@@ -2432,7 +2485,8 @@ jobs:
           doc.status = selectedStatus;
           doc.replyDate = today;
           doc.replyComments = comments;
-          doc.reviewerName = appData.settings.userName;
+          doc.reviewerName = sign.name();
+          doc.signature = sign.image();
           doc.loggedDate = '';
           if (!Array.isArray(doc.history)) doc.history = [];
           doc.history.unshift({
@@ -2522,6 +2576,7 @@ jobs:
           doc.receivedDate = '';
           doc.loggedDate = '';
           doc.reviewerName = '';
+          doc.signature = '';
           if (notes) doc.coverNotes = notes;
           if (!Array.isArray(doc.history)) doc.history = [];
           doc.history.unshift({
