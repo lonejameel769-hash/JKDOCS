@@ -524,13 +524,14 @@ jobs:
 
       function exportRegisterExcel(docs) {
         const headers = [
-          'Document Number', 'Direction', 'Title', 'Revision', 'Status', 'Reason',
+          'Transmittal No.', 'Document Number', 'Direction', 'Title', 'Revision', 'Status', 'Reason',
           'Sender', 'Recipient', 'Sent / Received Date', 'Due Date', 'Reply Date',
           'Overdue', 'Attachment', 'Latest Comments', 'Reviewer', 'Response Logged'
         ];
         const rows = docs.map(d => {
           const latest = d.replyComments || (d.history && d.history[0] ? d.history[0].comments : d.coverNotes) || '';
           return [
+            transNoOf(d),
             d.docNumber,
             effectiveDirection(d) === 'INCOMING' ? 'Incoming' : 'Outgoing',
             d.title,
@@ -698,7 +699,7 @@ jobs:
       }
 
       const transmittalFields = () => '<div class="text-sm font-extrabold">Transmittal Form</div>' +
-        fIn('transNo', 'Transmittal No. (blank = automatic)') + fIn('from', 'From', appData.settings.userName) + fIn('subject', 'Subject (blank = title)');
+        fIn('transNo', 'Transmittal No.', nextTransNo()) + fIn('from', 'From', appData.settings.userName) + fIn('subject', 'Subject (blank = title)');
 
       const formFieldsHtml = () => '<div class="text-sm font-extrabold pt-2">Submittal Form</div>' +
         fSel('formType', 'Which form?', ['Document Submittal', 'Material Submittal']) +
@@ -752,7 +753,7 @@ jobs:
         let sig = '';
         if (done && doc.signature) { sig = new Image(); sig.src = doc.signature; await sig.decode(); }
         const options = ['Approved', 'Approved as Noted', 'Revise & Resubmit', 'Rejected'].concat(mat ? [] : ['Noted']);
-        const chosen = { 'Approved with Comments': 'Approved as Noted', 'Revise and Resubmit': 'Revise & Resubmit' }[doc.status] || doc.status;
+        const chosen = { 'Approved with Comments': 'Approved as Noted', 'Revise and Resubmit': 'Revise & Resubmit' }[doc.reviewStatus || doc.status] || doc.reviewStatus || doc.status;
         const status = options.map(o => `${done && o === chosen ? '☒' : '☐'} ${o}`).join('   ');
         const pages = [
           drawForm('DOCUMENT TRANSMITTAL', [
@@ -779,11 +780,19 @@ jobs:
               [['Date Received', doc.receivedDate], ['Date Returned', done]]]]
           ])
         ];
+        if (f.prevTransNo) {
+          const g = pages[0].getContext('2d');
+          g.strokeStyle = g.fillStyle = '#b91c1c'; g.lineWidth = 4;
+          g.strokeRect(70, 1240, 780, 130);
+          g.font = 'bold 30px sans-serif';
+          g.fillText(`Previous Transmittal No.: ${f.prevTransNo}`, 90, 1292, 740);
+          g.fillText(`Previous Action: ${f.prevAction}`, 90, 1342, 740);
+        }
         for (const [i, c] of pages.entries()) {
           const img = await out.embedJpg(c.toDataURL('image/jpeg', 0.92));
           const page = out.addPage([595, 842]);
           let k = 1;
-          if (i === 1) { // submittal form: stamp on top, form scaled to fit A4
+          if (i === 1 && doc.replyDate && doc.signature) { // submittal form: stamp on top, form scaled to fit A4
             const st = await stampCanvas(doc), w = 420, h = w * st.height / 1400;
             k = (832 - h) / 842;
             page.drawImage(await out.embedPng(st.toDataURL()), { x: (595 - 595 * k) / 2 + 34 * k, y: 837 - h, width: w, height: h });
@@ -805,9 +814,9 @@ jobs:
         g.fillText(`Date: ${doc.sentDate}`, 720, 125, 660);
         if (signed) {
           const sig = new Image(); sig.src = doc.signature; await sig.decode();
-          g.strokeStyle = g.fillStyle = /^(Approved|Noted)/.test(doc.status) ? '#15803d' : '#b91c1c';
+          g.strokeStyle = g.fillStyle = /^(Approved|Noted)/.test(doc.reviewStatus || doc.status) ? '#15803d' : '#b91c1c';
           g.strokeRect(2, 164, 1396, 208);
-          g.font = 'bold 56px sans-serif'; g.fillText(doc.status.toUpperCase(), 20, 232, 820);
+          g.font = 'bold 56px sans-serif'; g.fillText((doc.reviewStatus || doc.status).toUpperCase(), 20, 232, 820);
           g.font = 'bold 36px sans-serif';
           g.fillText(`Reviewed by: ${doc.reviewerName}`, 20, 295, 820);
           g.fillText(`Date: ${doc.replyDate}`, 20, 348, 820);
@@ -861,7 +870,7 @@ jobs:
           await addImage(c, 20);
           merged = true;
         }
-        if (merged && file) await stampPage(out, out.getPage(first), doc);
+        if (merged && file && doc.replyDate && doc.signature) await stampPage(out, out.getPage(first), doc);
         const base = `${doc.docNumber}_Rev${doc.revision}`.replace(/[^\w.-]+/g, '_');
         const pdf = new File([await out.save()], `${base}${merged ? '' : '_Transmittal'}.pdf`, { type: 'application/pdf' });
         return merged ? [pdf] : [pdf, file];
@@ -924,6 +933,39 @@ jobs:
       // 2C. IN-APP CLOUD SYNC ENGINE (DYNAMICALLY LOADED FIRESTORE MULTI-USER)
       // ======================================================================
 
+      function slim(k, v) { return k === 'fileDataUrl' && window.indexedDB ? undefined : v; }
+      function fileStore(mode, run) {
+        return new Promise((ok, fail) => {
+          const open = indexedDB.open('jk_files', 1);
+          open.onupgradeneeded = () => open.result.createObjectStore('f');
+          open.onerror = () => fail(open.error);
+          open.onsuccess = () => {
+            const tx = open.result.transaction('f', mode), req = run(tx.objectStore('f'));
+            tx.oncomplete = () => { open.result.close(); ok(req.result); };
+            tx.onabort = () => fail(tx.error);
+          };
+        });
+      }
+      const keepInMemory = sessionFiles.set.bind(sessionFiles);
+      sessionFiles.set = (id, v) => {
+        if (v.file) fileStore('readwrite', st => st.put({ file: v.file, key: v.key }, id)).catch(() => showToast('Could not save the file on this phone.'));
+        return keepInMemory(id, v);
+      };
+      async function loadFiles() {
+        for (const d of appData.documents) {
+          if (d.isSample || sessionFiles.has(d.id)) continue;
+          try {
+            const saved = await fileStore('readonly', st => st.get(d.id));
+            const file = saved ? saved.file : d.fileDataUrl && dataUrlToFile(d.fileDataUrl, d.fileName, d.fileType);
+            if (file) (saved ? keepInMemory : sessionFiles.set)(d.id, { url: URL.createObjectURL(file), name: file.name, type: file.type, file, key: saved?.key });
+          } catch (_) {}
+        }
+        render();
+      }
+      function retryPending() { appData.documents.filter(d => d.pending).forEach(syncDocToCloud); }
+      window.addEventListener('online', retryPending);
+      setTimeout(loadFiles, 0);
+
       const chunkRef = (id, i) => cloud.fsMod.doc(cloud.db, 'jkfiles', `${id}_${i}`);
 
       async function fetchCloudFile(d) {
@@ -966,7 +1008,7 @@ jobs:
       function switchUser(email, name) {
         const prev = appData.settings.ownerEmail;
         if (prev === email) return;
-        if (prev) localStorage.setItem('jk_docs_' + prev, JSON.stringify(appData.documents));
+        if (prev) localStorage.setItem('jk_docs_' + prev, JSON.stringify(appData.documents, slim));
         appData.documents = JSON.parse(localStorage.getItem('jk_docs_' + email) || '[]');
         sessionFiles.clear();
         Object.assign(appData.settings, { ownerEmail: email, userName: name || email });
@@ -983,6 +1025,7 @@ jobs:
           switchUser(email, user.displayName);
           appData.settings.userEmail = email;
           listen(email);
+          loadFiles().then(retryPending);
         }
         saveState(); render(); updateCloudStatusBadge();
       }
@@ -1002,7 +1045,8 @@ jobs:
 
               const ids = new Set(cloudDocs.map(d => d.id));
               const known = new Map(appData.documents.map(d => [d.id, d]));
-              appData.documents = [...appData.documents.filter(d => !ids.has(d.id) && (d.isSample ? !cloudDocs.length : !d.synced)), ...cloudDocs];
+              const mine = new Map(appData.documents.filter(d => d.pending).map(d => [d.id, d]));
+              appData.documents = [...appData.documents.filter(d => !ids.has(d.id) && (d.isSample ? !cloudDocs.length : d.pending || !d.synced)), ...cloudDocs.map(d => mine.get(d.id) || d)];
               setTimeout(() => cloudDocs.filter(d => isIncomingForMe(d) || d.replyDate).forEach(d => {
                 if (!known.has(d.id) && isIncomingForMe(d)) showToast(`New document received: ${d.docNumber}`);
                 fetchCloudFile(d);
@@ -1020,6 +1064,7 @@ jobs:
               cloud.connected = false;
               cloud.statusText = 'Sync Error';
               cloud.error = err && err.message ? err.message : 'Permission or network error.';
+              if (err.code === 'permission-denied') showToast('This email is not approved yet. Ask your admin.');
               updateCloudStatusBadge();
               render();
             }
@@ -1028,7 +1073,9 @@ jobs:
       }
 
       async function syncDocToCloud(docObj) {
-        if (!cloud.connected || !cloud.user || !cloud.db || !cloud.fsMod) return;
+        if (docObj.isSample) return;
+        docObj.pending = true; saveState();
+        if (!cloud.connected || !cloud.user || !cloud.db || !cloud.fsMod) return showToast('Not sent yet. It will send when you are online and signed in.');
         try {
           const ref = cloud.fsMod.doc(cloud.db, 'jkdocs', docObj.id);
           const me = cloud.user.email.toLowerCase();
@@ -1048,6 +1095,10 @@ jobs:
             }
             docObj.fileKey = key;
           }
+          if (docObj.members[0] === me) {
+            if (docObj.fileChunks) docObj.fileDataUrl = '';
+            else if (live?.file && !docObj.fileDataUrl && live.file.size <= MAX_CLOUD_FILE_BYTES) docObj.fileDataUrl = await readFileAsDataUrl(live.file);
+          }
           const payload = {
             synced: true,
             ...docObj,
@@ -1056,9 +1107,9 @@ jobs:
             createdAt: docObj.createdAt || Date.now()
           };
           if (docObj.unhide) payload.hiddenFor = []; else delete payload.hiddenFor;
-          delete payload.unhide; delete docObj.unhide;
+          delete payload.unhide; delete payload.pending; delete docObj.unhide;
           await cloud.fsMod.setDoc(ref, payload, { merge: true });
-          docObj.synced = true; saveState();
+          docObj.synced = true; delete docObj.pending; saveState();
         } catch (err) {
           showToast('Saved locally. Cloud sync error: ' + (err && err.message ? err.message : 'Check connection'));
         }
@@ -1300,9 +1351,9 @@ jobs:
 
       function saveState() {
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(appData, slim));
         } catch (_) {
-          // Ignore quota or private-mode restrictions
+          setTimeout(() => showToast('Phone storage is full. Changes were not saved.'), 0);
         }
       }
 
@@ -1438,7 +1489,29 @@ jobs:
         });
       }
 
+      // ---------- TRANSMITTAL SERIAL NUMBERS ----------
+      function transNoOf(d) { return d.form?.transNo || `TR-${d.docNumber}`; }
+      function transUsed(n) { return appData.documents.some(d => !d.isSample && isOutgoingForMe(d) && d.form?.transNo === n); }
+      function nextTransNo() {
+        const found = appData.documents.filter(d => !d.isSample && isOutgoingForMe(d))
+          .map(d => (d.form?.transNo || '').match(/^(.*?)(\d+)$/)).filter(Boolean).sort((a, b) => b[2] - a[2]);
+        const [, pre, num] = found[0] || ['', 'TR-', '0000'];
+        return pre + String(Number(num) + 1).padStart(num.length, '0');
+      }
+      document.addEventListener('input', (e) => {
+        if (e.target.dataset?.f === 'transNo') e.target.setCustomValidity(transUsed(e.target.value.trim()) ? 'This transmittal number is already used' : '');
+      });
+      function renderRegisterCard(d) {
+        return `<div data-open-doc="${escapeHtml(d.id)}" class="rounded-2xl p-3.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 cursor-pointer">
+          <div class="flex justify-between gap-2"><span class="font-extrabold text-sm">${escapeHtml(transNoOf(d))}</span><span class="text-xs font-bold">${escapeHtml(d.status)}</span></div>
+          <div class="text-xs text-slate-500">${escapeHtml(d.sentDate)} • ${escapeHtml(effectiveDirection(d))}</div>
+        </div>`;
+      }
       function getFilteredRegister() {
+        return getUnsortedRegister().sort((a, b) => transNoOf(a).localeCompare(transNoOf(b), undefined, { numeric: true }));
+      }
+
+      function getUnsortedRegister() {
         const q = ui.registerSearch.trim().toLowerCase();
         return appData.documents.filter(d => {
           const dir = effectiveDirection(d);
@@ -1447,6 +1520,7 @@ jobs:
           if (ui.registerOverdueOnly && !isOverdue(d)) return false;
           if (!q) return true;
           return (
+            String(transNoOf(d)).toLowerCase().includes(q) ||
             String(d.docNumber || '').toLowerCase().includes(q) ||
             String(d.title || '').toLowerCase().includes(q) ||
             String(d.sender || '').toLowerCase().includes(q) ||
@@ -1500,7 +1574,8 @@ jobs:
 
       function renderHomeScreen() {
         const waiting = appData.documents.filter(d => !d.isSample && isOutgoingForMe(d) && d.replyDate && !d.loggedDate);
-        return waiting.map(d => `<button type="button" data-notice="${escapeHtml(d.id)}" class="w-full text-left rounded-2xl p-3.5 bg-amber-50 text-amber-900 border border-amber-300 text-xs font-bold">🔔 ${escapeHtml(d.docNumber)}: ${escapeHtml(d.status)}. Tap to record it.</button>`).join('') + renderHomeBase();
+        const unsent = appData.documents.filter(d => d.pending).length;
+        return (unsent ? `<div class="rounded-2xl p-3.5 bg-slate-100 text-slate-800 text-xs font-bold">⏳ ${unsent} waiting to send</div>` : '') + waiting.map(d => `<button type="button" data-notice="${escapeHtml(d.id)}" class="w-full text-left rounded-2xl p-3.5 bg-amber-50 text-amber-900 border border-amber-300 text-xs font-bold">🔔 ${escapeHtml(d.docNumber)}: ${escapeHtml(d.status)}. Tap to record it.</button>`).join('') + renderHomeBase();
       }
 
       document.addEventListener('click', (e) => {
@@ -1728,31 +1803,7 @@ jobs:
                   <div class="text-sm font-bold">No Matching Documents</div>
                   <button id="reg-clear-btn" type="button" class="mt-1 px-4 py-2 rounded-xl bg-brand-50 text-brand-700 text-xs font-bold">Clear Filters</button>
                 </div>`
-              : docs.map(d => {
-                  const overdue = isOverdue(d);
-                  const dir = effectiveDirection(d);
-                  const dirBadge = dir === 'INCOMING'
-                    ? '<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200">IN</span>'
-                    : '<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-900/50 dark:text-violet-200">OUT</span>';
-                  return `
-                    <div data-open-doc="${escapeHtml(d.id)}" class="cursor-pointer bg-white dark:bg-slate-800 rounded-2xl p-3.5 shadow-sm border border-slate-200 dark:border-slate-700 hover:border-brand-500 transition space-y-2">
-                      <div class="flex items-center justify-between gap-2">
-                        <div class="flex items-center gap-1.5">
-                          ${dirBadge}
-                          <span class="text-xs font-extrabold text-brand-600 dark:text-brand-100">${escapeHtml(d.docNumber)}</span>
-                          <span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">Rev ${escapeHtml(d.revision)}</span>
-                        </div>
-                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${statusPillClasses(d.status)}">${escapeHtml(d.status)}</span>
-                      </div>
-                      <div class="text-sm font-bold text-slate-900 dark:text-white line-clamp-2">${escapeHtml(d.title)}</div>
-                      <div class="pt-2 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>${escapeHtml(d.sentDate)}</span>
-                        <span class="${overdue ? 'text-red-600 font-bold' : ''}">${overdue ? 'OVERDUE: ' : 'Due: '}${escapeHtml(d.dueDate)}</span>
-                        <span class="font-bold text-brand-600 dark:text-brand-100">History (${(d.history || []).length}) &rsaquo;</span>
-                      </div>
-                    </div>
-                  `;
-                }).join('')
+              : docs.map(renderRegisterCard).join('')
             }
           </div>
         `;
@@ -1797,7 +1848,7 @@ jobs:
             </div>
           </div>
 
-          ${dir === 'OUTGOING' && !doc.loggedDate && doc.status !== 'Closed' ? '<button id="detail-record-btn" type="button" class="w-full py-3 rounded-xl bg-amber-500 text-white text-xs font-bold">Record Reviewer Action</button>' : ''}
+          ${dir === 'OUTGOING' && !doc.loggedDate && !doc.superseded && doc.status !== 'Closed' ? '<button id="detail-record-btn" type="button" class="w-full py-3 rounded-xl bg-amber-500 text-white text-xs font-bold">Record Reviewer Action</button>' : ''}
           <!-- Outside-App Delivery Bar -->
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
             <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Deliver Outside App</div>
@@ -1850,6 +1901,7 @@ jobs:
             </div>
           ` : ''}
 
+          <div class="text-sm font-extrabold">Transmittal No.: ${escapeHtml(transNoOf(doc))}</div>
           <!-- Workflow Action Buttons -->
           <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 space-y-2.5">
             <div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">
@@ -1858,9 +1910,9 @@ jobs:
 
             ${dir === 'INCOMING' ? `
               <button id="detail-reply-btn" type="button" class="w-full py-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm shadow-sm">
-                ${doc.status === 'Awaiting Reply' ? 'Reply to Document' : 'Update Reply'}
+                ${doc.status === 'Awaiting Reply' ? 'Response Document' : 'Update Response'}
               </button>
-            ` : (doc.status !== 'Closed' ? `
+            ` : (doc.status !== 'Closed' && !doc.superseded ? `
               <button id="detail-resubmit-btn" type="button" class="w-full py-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm shadow-sm">
                 Resubmit as Rev ${escapeHtml(nextRev)}
               </button>
@@ -2244,7 +2296,7 @@ jobs:
               </div>
               <div>
                 <label class="block text-xs font-semibold mb-1">Recipient Email (In-App &amp; Email)</label>
-                <input id="nd-recipient-email" type="email" value="${escapeHtml(appData.contacts[0] ? appData.contacts[0].email : '')}" placeholder="recipient@company.com" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
+                <input id="nd-recipient-email" required type="email" value="${escapeHtml(appData.contacts[0] ? appData.contacts[0].email : '')}" placeholder="recipient@company.com" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm" />
               </div>
             </div>
 
@@ -2348,7 +2400,7 @@ jobs:
             replyDate: '',
             replyComments: '',
             coverNotes,
-            form: readFormFields(),
+            form: { ...readFormFields(), transNo: readFormFields().transNo || nextTransNo() },
             fileName: pendingFileObj ? pendingFileObj.name : '',
             fileType,
             fileDataUrl,
@@ -2557,6 +2609,14 @@ jobs:
         `);
 
         document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
+        document.getElementById('confirm-resub-btn').parentElement.insertAdjacentHTML('beforebegin', `<div>
+          <div class="text-sm font-extrabold">New Transmittal Form</div>
+          ${fIn('tNo', 'Transmittal No.', nextTransNo())}${fIn('tFrom', 'From', doc.form?.from || appData.settings.userName)}
+          ${fIn('tTo', 'To', doc.recipient)}${fIn('tEmail', 'Recipient Email', doc.recipientEmail)}
+          ${fIn('tSubject', 'Subject', doc.form?.subject || doc.title)}${fSel('tReason', 'Purpose', REASONS)}
+          <p id="t-err" class="text-xs font-semibold text-red-600"></p></div>`);
+        document.querySelector('[data-f="tSubject"]').readOnly = true;
+        document.querySelector('[data-f="tReason"]').value = doc.reason;
         document.getElementById('resub-file').addEventListener('change', (e) => {
           const f = e.target.files && e.target.files[0];
           if (f) {
@@ -2568,7 +2628,28 @@ jobs:
         document.getElementById('confirm-resub-btn').addEventListener('click', async () => {
           const notes = document.getElementById('resub-notes').value.trim();
           const newDue = document.getElementById('resub-due').value || defaultDue;
+          const t = k => document.querySelector(`[data-f="${k}"]`).value.trim();
+          const transNo = t('tNo'), from = t('tFrom'), to = t('tTo'), email = t('tEmail'), subject = t('tSubject'), why = t('tReason');
+          if (!updatedFileObj || !transNo || !to || !email.includes('@') || transUsed(transNo)) {
+            document.getElementById('t-err').textContent = !updatedFileObj ? 'Attach the revised file.' : transUsed(transNo) ? 'That transmittal number is already used.' : 'Enter transmittal number, To and email.';
+            return;
+          }
           const today = todayStr();
+          const old = doc;
+          doc = { ...JSON.parse(JSON.stringify(old)), id: uid() };
+          ['members', 'fileKey', 'fileChunks', 'synced', 'pending', 'hiddenFor', 'superseded'].forEach(k => delete doc[k]);
+          if (updatedFileObj) doc.fileDataUrl = '';
+          const kept = sessionFiles.get(old.id);
+          if (kept && !updatedFileObj) sessionFiles.set(doc.id, { ...kept, key: undefined });
+          old.superseded = true;
+          if (old.replyDate) old.reviewStatus = old.status;
+          old.status = 'Resubmitted';
+          if (old.replyDate) old.loggedDate = old.loggedDate || today;
+          appData.documents.unshift(doc);
+          ui.selectedDocId = doc.id;
+          doc.form = { formType: 'Document Submittal', ...doc.form, transNo, from, subject, prevTransNo: transNoOf(old), prevAction: old.reviewStatus || 'No response' };
+          Object.assign(doc, { recipient: to, recipientEmail: email, reason: why });
+          syncDocToCloud(old);
 
           if (updatedFileObj) {
             sessionFiles.set(doc.id, {
@@ -2976,6 +3057,7 @@ jobs:
           showToast(`Attached: ${f.name}`);
         });
 
+        if (doc.superseded) document.getElementById('detail-reply-btn')?.remove();
         document.getElementById('detail-reply-btn')?.addEventListener('click', () => showIncomingReplyModal(doc));
         document.getElementById('detail-resubmit-btn')?.addEventListener('click', () => showResubmitModal(doc));
         document.getElementById('detail-close-btn')?.addEventListener('click', () => showCloseDocModal(doc));
