@@ -62,19 +62,22 @@
         <form id="signin-form" class="space-y-3">
           <div>
             <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Full Name</label>
-            <input id="signin-name" type="text" required class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+            <input id="signin-name" type="text"  class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Email Address</label>
             <input id="signin-email" type="email" required class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">PIN / Password (Optional)</label>
-            <input id="signin-pin" type="password" placeholder="••••" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+            <label class="block text-xs font-semibold mb-1">Password (6 or more characters)</label>
+            <input id="signin-pin" type="password" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm" />
           </div>
+          <textarea id="signin-config" rows="3" placeholder="First time only: paste Firebase config" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"></textarea>
           <button type="submit" class="w-full mt-2 rounded-xl bg-brand-600 hover:bg-brand-700 active:scale-[0.99] transition text-white font-semibold py-3 text-sm shadow-md">
             Sign In to JK-DOCS
           </button>
+          <button type="button" id="signup-btn" class="w-full rounded-xl border border-brand-600 py-2.5 text-sm font-bold">Create account</button>
+          <button type="button" id="reset-btn" class="w-full text-xs underline">Forgot password?</button>
         </form>
       </div>
     </div>
@@ -776,23 +779,21 @@ jobs:
               [['Date Received', doc.receivedDate], ['Date Returned', done]]]]
           ])
         ];
-        for (const c of pages) {
+        for (const [i, c] of pages.entries()) {
           const img = await out.embedJpg(c.toDataURL('image/jpeg', 0.92));
-          out.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 });
+          const page = out.addPage([595, 842]);
+          let k = 1;
+          if (i === 1) { // submittal form: stamp on top, form scaled to fit A4
+            const st = await stampCanvas(doc), w = 420, h = w * st.height / 1400;
+            k = (832 - h) / 842;
+            page.drawImage(await out.embedPng(st.toDataURL()), { x: (595 - 595 * k) / 2 + 34 * k, y: 837 - h, width: w, height: h });
+          }
+          page.drawImage(img, { x: (595 - 595 * k) / 2, y: 0, width: 595 * k, height: 842 * k });
         }
       }
 
-      // Stamp in a new strip above page 1, so nothing is covered
-      async function stampPage(out, page, doc) {
-        const { degrees, rgb } = window.PDFLib;
-        const r = ((page.getRotation().angle % 360) + 360) % 360;
-        const { x, y, width, height } = page.getCropBox();
-        const shown = r % 180 ? height : width;
-        const w = Math.min(shown - 20, Math.max(420, shown * 0.4)), signed = Boolean(doc.replyDate && doc.signature), H = signed ? 374 : 154, h = w * H / 1400, S = h + 10;
-        const box = [x - (r === 90 ? S : 0), y - (r === 180 ? S : 0), width + (r % 180 ? S : 0), height + (r % 180 ? 0 : S)];
-        page.setMediaBox(...box); page.setCropBox(...box);
-        const [sx, sy, sw, sh] = { 0: [x, y + height, width, S], 90: [x - S, y, S, height], 180: [x, y - S, width, S], 270: [x + width, y, S, height] }[r];
-        page.drawRectangle({ x: sx, y: sy, width: sw, height: sh, color: rgb(1, 1, 1) });
+      async function stampCanvas(doc) {
+        const signed = Boolean(doc.replyDate && doc.signature), H = signed ? 374 : 154;
         const c = document.createElement('canvas');
         c.width = 1400; c.height = H;
         const g = c.getContext('2d');
@@ -812,6 +813,21 @@ jobs:
           g.fillText(`Date: ${doc.replyDate}`, 20, 348, 820);
           g.drawImage(sig, 860, 180, 525, 175);
         }
+        return c;
+      }
+
+      // Stamp in a new strip above page 1, so nothing is covered
+      async function stampPage(out, page, doc) {
+        const { degrees, rgb } = window.PDFLib;
+        const r = ((page.getRotation().angle % 360) + 360) % 360;
+        const { x, y, width, height } = page.getCropBox();
+        const shown = r % 180 ? height : width;
+        const w = Math.min(shown - 20, Math.max(420, shown * 0.4)), signed = Boolean(doc.replyDate && doc.signature), H = signed ? 374 : 154, h = w * H / 1400, S = h + 10;
+        const box = [x - (r === 90 ? S : 0), y - (r === 180 ? S : 0), width + (r % 180 ? S : 0), height + (r % 180 ? 0 : S)];
+        page.setMediaBox(...box); page.setCropBox(...box);
+        const [sx, sy, sw, sh] = { 0: [x, y + height, width, S], 90: [x - S, y, S, height], 180: [x, y - S, width, S], 270: [x + width, y, S, height] }[r];
+        page.drawRectangle({ x: sx, y: sy, width: sw, height: sh, color: rgb(1, 1, 1) });
+        const c = await stampCanvas(doc);
         const [ax, ay] = { 0: [x + 10, y + height + 5], 90: [x - 5, y + 10], 180: [x + width - 10, y - 5], 270: [x + width + 5, y + height - 10] }[r];
         page.drawImage(await out.embedPng(c.toDataURL()), { x: ax, y: ay, width: w, height: h, rotate: degrees(r) });
       }
@@ -908,7 +924,7 @@ jobs:
       // 2C. IN-APP CLOUD SYNC ENGINE (DYNAMICALLY LOADED FIRESTORE MULTI-USER)
       // ======================================================================
 
-      const chunkRef = (id, i) => cloud.fsMod.doc(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_files', `${id}_${i}`);
+      const chunkRef = (id, i) => cloud.fsMod.doc(cloud.db, 'jkfiles', `${id}_${i}`);
 
       async function fetchCloudFile(d) {
         if (!d.fileChunks || sessionFiles.get(d.id)?.key === d.fileKey) return;
@@ -928,49 +944,59 @@ jobs:
 
       async function initCloudSync(configObj) {
         if (!configObj || !configObj.apiKey || !configObj.projectId) return false;
+        if (cloud.auth) return true;
         try {
-          if (cloud.unsubscribe) {
-            cloud.unsubscribe();
-            cloud.unsubscribe = null;
-          }
-          cloud.statusText = 'Connecting...';
-          cloud.error = '';
-          updateCloudStatusBadge();
-
-          const [appMod, authMod, fsMod] = await Promise.all([
-            import('https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js'),
-            import('https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js'),
-            import('https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js')
-          ]);
-
-          cloud.fsMod = fsMod;
-          cloud.app = appMod.initializeApp(configObj, 'jk-docs-' + Date.now());
-          cloud.auth = authMod.getAuth(cloud.app);
+          cloud.statusText = 'Connecting...'; updateCloudStatusBadge();
+          const [appMod, authMod, fsMod] = await Promise.all(['app', 'auth', 'firestore'].map(m => import(`https://www.gstatic.com/firebasejs/11.6.1/firebase-${m}.js`)));
+          if (cloud.auth) return true;
+          cloud.fsMod = fsMod; cloud.authMod = authMod;
+          cloud.app = appMod.initializeApp(configObj, 'jk-docs');
           cloud.db = fsMod.getFirestore(cloud.app);
-
-          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            const cred = await authMod.signInWithCustomToken(cloud.auth, __initial_auth_token);
-            cloud.user = cred.user;
-          } else {
-            const cred = await authMod.signInAnonymously(cloud.auth);
-            cloud.user = cred.user;
-          }
-
-          if (!cloud.user) return false;
-
-          cloud.connected = true;
+          cloud.auth = authMod.getAuth(cloud.app);
           localStorage.setItem('jk_fb_cfg', JSON.stringify(configObj));
-          cloud.statusText = 'Cloud Live';
-          updateCloudStatusBadge();
+          authMod.onAuthStateChanged(cloud.auth, onUser);
+          return true;
+        } catch (err) {
+          cloud.statusText = 'Local'; cloud.error = err.message; updateCloudStatusBadge();
+          return false;
+        }
+      }
 
-          const colRef = fsMod.collection(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_transmittals');
+      // Each account keeps its own list on a shared phone
+      function switchUser(email, name) {
+        const prev = appData.settings.ownerEmail;
+        if (prev === email) return;
+        if (prev) localStorage.setItem('jk_docs_' + prev, JSON.stringify(appData.documents));
+        appData.documents = JSON.parse(localStorage.getItem('jk_docs_' + email) || '[]');
+        sessionFiles.clear();
+        Object.assign(appData.settings, { ownerEmail: email, userName: name || email });
+      }
+
+      function onUser(user) {
+        if (cloud.unsubscribe) { cloud.unsubscribe(); cloud.unsubscribe = null; }
+        const okUser = user && user.emailVerified;
+        cloud.user = okUser ? user : null; cloud.connected = !!okUser;
+        cloud.statusText = okUser ? 'Cloud Live' : 'Signed out';
+        appData.settings.isSignedIn = appData.settings.authOk = !!okUser;
+        if (okUser) {
+          const email = user.email.toLowerCase();
+          switchUser(email, user.displayName);
+          appData.settings.userEmail = email;
+          listen(email);
+        }
+        saveState(); render(); updateCloudStatusBadge();
+      }
+
+      function listen(email) {
+          const fsMod = cloud.fsMod;
+          const colRef = fsMod.query(fsMod.collection(cloud.db, 'jkdocs'), fsMod.where('members', 'array-contains', email));
           cloud.unsubscribe = fsMod.onSnapshot(
             colRef,
             (snapshot) => {
               const cloudDocs = [];
               snapshot.forEach((snap) => {
                 const data = snap.data();
-                if (data) cloudDocs.push({ ...data, id: snap.id, synced: true });
+                if (data && !(data.hiddenFor || []).includes(email)) cloudDocs.push({ ...data, id: snap.id, synced: true });
               });
               cloudDocs.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
 
@@ -999,20 +1025,14 @@ jobs:
             }
           );
 
-          return true;
-        } catch (err) {
-          cloud.connected = false;
-          cloud.statusText = 'Local';
-          cloud.error = err && err.message ? err.message : 'Could not connect to Cloud Sync.';
-          updateCloudStatusBadge();
-          return false;
-        }
       }
 
       async function syncDocToCloud(docObj) {
         if (!cloud.connected || !cloud.user || !cloud.db || !cloud.fsMod) return;
         try {
-          const ref = cloud.fsMod.doc(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_transmittals', docObj.id);
+          const ref = cloud.fsMod.doc(cloud.db, 'jkdocs', docObj.id);
+          const me = cloud.user.email.toLowerCase();
+          if (!docObj.members || docObj.members[0] === me) docObj.members = [...new Set([me, docObj.recipientEmail, docObj.senderEmail].map(e => (e || '').trim().toLowerCase()).filter(Boolean))];
           const live = sessionFiles.get(docObj.id);
           if (live && live.file) {
             const key = `${live.file.name}|${live.file.size}`;
@@ -1023,7 +1043,7 @@ jobs:
             } else if (docObj.fileKey !== key || !docObj.fileChunks) {
               const data = await readFileAsDataUrl(live.file);
               const n = Math.ceil(data.length / 700000);
-              for (let i = 0; i < n; i++) await cloud.fsMod.setDoc(chunkRef(docObj.id, i), { part: data.slice(i * 700000, (i + 1) * 700000) });
+              for (let i = 0; i < n; i++) await cloud.fsMod.setDoc(chunkRef(docObj.id, i), { part: data.slice(i * 700000, (i + 1) * 700000), members: docObj.members });
               docObj.fileChunks = n; docObj.fileDataUrl = '';
             }
             docObj.fileKey = key;
@@ -1035,20 +1055,19 @@ jobs:
             updatedAt: Date.now(),
             createdAt: docObj.createdAt || Date.now()
           };
-          await cloud.fsMod.setDoc(ref, payload);
+          if (docObj.unhide) payload.hiddenFor = []; else delete payload.hiddenFor;
+          delete payload.unhide; delete docObj.unhide;
+          await cloud.fsMod.setDoc(ref, payload, { merge: true });
           docObj.synced = true; saveState();
         } catch (err) {
           showToast('Saved locally. Cloud sync error: ' + (err && err.message ? err.message : 'Check connection'));
         }
       }
 
+      // Removes the document from MY list only; other users keep their copy
       async function deleteDocFromCloud(docId) {
-        if (!cloud.connected || !cloud.user || !cloud.db || !cloud.fsMod) return;
-        try {
-          const ref = cloud.fsMod.doc(cloud.db, 'artifacts', cloud.appId, 'public', 'data', 'jk_docs_transmittals', docId);
-          await cloud.fsMod.deleteDoc(ref);
-          for (let i = 0; i < 10; i++) await cloud.fsMod.deleteDoc(chunkRef(docId, i));
-        } catch (_) {}
+        if (!cloud.connected) return;
+        try { await cloud.fsMod.updateDoc(cloud.fsMod.doc(cloud.db, 'jkdocs', docId), { hiddenFor: cloud.fsMod.arrayUnion(cloud.user.email.toLowerCase()) }); } catch (_) {}
       }
 
       function updateCloudStatusBadge() {
@@ -2017,7 +2036,7 @@ jobs:
             </div>
             <div>
               <label class="block text-xs font-semibold mb-1">Email Address</label>
-              <input id="set-email" type="email" value="${escapeHtml(s.userEmail)}" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 text-sm" />
+              <input id="set-email" readonly type="email" value="${escapeHtml(s.userEmail)}" class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 text-sm" />
             </div>
             <div>
               <label class="block text-xs font-semibold mb-1">Role / Job Title</label>
@@ -2577,6 +2596,7 @@ jobs:
           doc.loggedDate = '';
           doc.reviewerName = '';
           doc.signature = '';
+          doc.unhide = true;
           if (notes) doc.coverNotes = notes;
           if (!Array.isArray(doc.history)) doc.history = [];
           doc.history.unshift({
@@ -2721,8 +2741,7 @@ jobs:
         if (!appData.settings.isSignedIn) {
           signinView.classList.remove('hidden');
           mainApp.classList.add('hidden');
-          document.getElementById('signin-name').value = appData.settings.userName || '';
-          document.getElementById('signin-email').value = appData.settings.userEmail || '';
+          document.getElementById('signin-config').classList.toggle('hidden', !!(localStorage.getItem('jk_fb_cfg') || CUSTOM_FIREBASE_CONFIG));
           return;
         }
 
@@ -2963,7 +2982,7 @@ jobs:
         document.getElementById('detail-delete-btn')?.addEventListener('click', () => {
           showConfirmModal(
             `Delete ${doc.docNumber}?`,
-            'This will permanently remove this document and its history.',
+            'This removes it from your list only. Other users keep their copy.',
             'Delete',
             true,
             () => {
@@ -2995,6 +3014,7 @@ jobs:
             true,
             () => {
               appData.settings.isSignedIn = false;
+              if (cloud.auth) cloud.authMod.signOut(cloud.auth);
               ui.profileView = null;
               ui.selectedDocId = null;
               saveState();
@@ -3007,7 +3027,7 @@ jobs:
         document.getElementById('settings-form')?.addEventListener('submit', (e) => {
           e.preventDefault();
           appData.settings.userName = document.getElementById('set-name').value.trim() || 'J. Khalid';
-          appData.settings.userEmail = document.getElementById('set-email').value.trim() || 'jkhalid@jk-docs.com';
+          document.getElementById('set-email').value = appData.settings.userEmail;
           appData.settings.userRole = document.getElementById('set-role').value.trim() || 'Document Controller';
           appData.settings.defaultDueDays = Math.max(1, Math.min(365, parseInt(document.getElementById('set-days').value, 10) || 7));
           appData.settings.themeMode = document.getElementById('set-theme').value;
@@ -3021,7 +3041,7 @@ jobs:
         document.getElementById('clear-all-btn')?.addEventListener('click', () => {
           showConfirmModal(
             'Clear All Documents?',
-            'This removes all sample and existing documents and resets your numbering sequences back to 0001. Your profile settings and contacts will be kept.',
+            'This removes all documents from your list only (others keep theirs) and resets your numbering sequences back to 0001. Your profile settings and contacts will be kept.',
             'Clear All',
             true,
             () => {
@@ -3175,27 +3195,34 @@ jobs:
         });
       });
 
-      document.getElementById('signin-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        const name = document.getElementById('signin-name').value.trim();
-        const email = document.getElementById('signin-email').value.trim();
-        if (!name || !email) {
-          const err = document.getElementById('signin-error');
-          err.textContent = 'Please enter both your name and email address.';
-          err.classList.remove('hidden');
-          return;
+      async function authAction(mode) {
+        const val = id => document.getElementById(id).value.trim();
+        const say = t => { const el = document.getElementById('signin-error'); el.textContent = t; el.classList.remove('hidden'); };
+        const name = val('signin-name'), email = val('signin-email'), pw = document.getElementById('signin-pin').value;
+        if (!email || (mode !== 'reset' && pw.length < 6) || (mode === 'up' && !name)) return say('Enter email and password (6+). New accounts also need a name.');
+        if (!cloud.auth) {
+          const raw = val('signin-config');
+          const cfg = raw ? Object.fromEntries([...raw.matchAll(/["']?(\w+)["']?\s*:\s*["']([^"']*)["']/g)].map(m => [m[1], m[2]])) : CUSTOM_FIREBASE_CONFIG || JSON.parse(localStorage.getItem('jk_fb_cfg') || 'null');
+          if (!(await initCloudSync(cfg))) return say('Cannot connect. Check internet and Firebase config.');
         }
-        appData.settings.userName = name;
-        appData.settings.userEmail = email;
-        appData.settings.isSignedIn = true;
-        ui.activeTab = 'HOME';
-        saveState();
-        render();
-        showToast(`Welcome back, ${name}!`);
-      });
+        const A = cloud.authMod;
+        try {
+          if (mode === 'reset') { await A.sendPasswordResetEmail(cloud.auth, email); return say('Password reset email sent.'); }
+          const { user } = await (mode === 'up' ? A.createUserWithEmailAndPassword : A.signInWithEmailAndPassword)(cloud.auth, email, pw);
+          if (mode === 'up') await A.updateProfile(user, { displayName: name });
+          if (!user.emailVerified) {
+            await A.sendEmailVerification(user); await A.signOut(cloud.auth);
+            say('Check your email (and Spam), tap the link, then Sign In.');
+          }
+        } catch (err) { say(String(err.code || err.message).replace('auth/', '').replace(/-/g, ' ')); }
+      }
+      document.getElementById('signin-form').addEventListener('submit', e => { e.preventDefault(); authAction('in'); });
+      document.getElementById('signup-btn').addEventListener('click', () => authAction('up'));
+      document.getElementById('reset-btn').addEventListener('click', () => authAction('reset'));
 
       // Initial Boot & Auto-Connect Cloud Sync if configured
       try {
+        if (!appData.settings.authOk) appData.settings.isSignedIn = false;
         render();
         updateCloudStatusBadge();
 
